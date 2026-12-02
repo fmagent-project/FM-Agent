@@ -256,7 +256,7 @@ def _extract_func_name_brace(signature_text, lang_cfg):
     return None
 
 
-def _find_brace_end(lines, start_idx):
+def _find_brace_end(lines, start_idx, *, rust_lifetimes=False):
     """Find the line index of the closing '}' that matches the first '{' at or after start_idx.
 
     Handles string/char literals and // comments. Braces belonging to Go
@@ -293,6 +293,10 @@ def _find_brace_end(lines, start_idx):
             # Skip char literals
             if ch == "'":
                 j += 1
+                # A Rust lifetime starts with an identifier ('a, '_, 'static).
+                # A character such as 'a' has a closing quote after one character.
+                if rust_lifetimes and line[j:j + 1].isidentifier() and line[j + 1:j + 2] != "'":
+                    continue
                 while j < len(line):
                     if line[j] == '\\':
                         j += 2
@@ -508,7 +512,7 @@ def _extract_functions_brace(lines, lang_key, lang_cfg):
                     if '{' in lines[look]:
                         sig_end = look
                         break
-                i = _find_brace_end(lines, sig_end) + 1
+                i = _find_brace_end(lines, sig_end, rust_lifetimes=True) + 1
                 continue
             name = m.group(1)
             sig_end = i
@@ -516,7 +520,7 @@ def _extract_functions_brace(lines, lang_key, lang_cfg):
                 if '{' in lines[look]:
                     sig_end = look
                     break
-            end = _find_brace_end(lines, sig_end)
+            end = _find_brace_end(lines, sig_end, rust_lifetimes=True)
             functions.append((name, i, end))
             i = end + 1
             continue
