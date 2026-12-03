@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FM-Agent · 本地验证工作台</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar"><a class="brand" href="/">FM<span>·</span>Agent</a><span>本地验证工作台</span><span id="mode" class="badge"></span><button id="new-task" class="primary">＋ 新建任务</button></header>
+  <div id="message" role="alert" hidden></div>
+  <main>
+    <aside class="task-sidebar"><div class="sidebar-title"><h2>验证任务</h2><button id="refresh" aria-label="刷新任务">↻</button></div><div id="tasks"></div></aside>
+    <section id="empty" class="empty"><div class="empty-mark">FM</div><h1>从工程源码开始验证</h1><p>上传工程，跟踪验证进度，定位问题并导出中文报告。</p><button id="empty-new" class="primary">新建验证任务</button></section>
+    <section id="detail" hidden>
+      <div class="detail-heading"><div><div class="eyebrow">PROJECT VERIFICATION</div><h1 id="task-name"></h1><p id="task-created"></p></div><span id="task-status" class="badge"></span></div>
+      <div class="actions"><button id="stop">停止任务</button><button id="resume">继续验证</button><button id="rerun">重新验证</button><button id="delete" class="danger">删除任务</button><div class="reports"><span>中文报告</span><a id="report-html">HTML</a><a id="report-md">Markdown</a><a id="report-json">JSON</a><a id="report-original">原始报告</a></div></div>
+      <div class="progress-panel"><div class="progress-heading"><strong id="phase"></strong><span id="counts"></span></div><progress id="progress" max="6" value="0"></progress><div id="stages" class="stages"></div><p id="current-function"></p><p id="task-error" class="error-text"></p></div>
+      <div class="workspace">
+        <section class="source-panel"><div class="panel-title"><h2>工程源码</h2><span id="source-location"></span></div><div class="source-layout"><nav class="file-nav"><label for="file-filter" class="sr-only">筛选工程文件</label><input id="file-filter" type="search" placeholder="筛选文件…"><div id="files"></div></nav><div class="source-view"><div id="source-name">选择文件或点击问题位置</div><pre id="source" tabindex="0"></pre></div></div></section>
+        <section class="issue-panel"><div class="panel-title"><h2>问题候选 <span id="issue-count">0</span></h2><span>静态推理与动态验证分别展示</span></div><div id="issues"></div></section>
+      </div>
+      <details class="logs-panel"><summary>实时运行日志</summary><pre id="logs" aria-label="运行日志"></pre></details>
+    </section>
+  </main>
+  <dialog id="create-dialog"><form id="create-form"><div class="dialog-heading"><h2>新建验证任务</h2><button id="close-dialog" type="button" aria-label="关闭">✕</button></div><p>工程会保存为独立副本，验证使用当前 FM-Agent 模型配置。</p><label for="name">任务名称</label><input id="name" name="name" maxlength="120" placeholder="例如：核心模块边界条件验证"><div class="upload-options"><div><label for="folder">上传工程目录</label><input id="folder" type="file" webkitdirectory multiple></div><div><label for="archive">或选择 ZIP</label><input id="archive" type="file" accept=".zip"></div></div><p id="upload-summary">请选择包含源码的工程目录或 ZIP 文件</p><label for="materials">领域规约 / 设计意图（可选）</label><input id="materials" type="file" accept=".md,.txt" multiple><p class="muted">支持 Markdown、TXT；资料将通过现有 --domain-knowledge 参数参与验证。</p><p id="upload-limits" class="muted"></p><button id="submit-task" class="primary" type="submit">上传并开始验证</button></form></dialog>
+</body>
+</html>

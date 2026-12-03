@@ -221,5 +221,6 @@ docs/superpowers/
 .opencode/
 .codegraph/
 fm_agent_estimate/
+webapp_data/
 CLAUDE.md
 AGENTS.md
