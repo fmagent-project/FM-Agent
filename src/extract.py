@@ -256,7 +256,11 @@ def _extract_func_name_brace(signature_text, lang_cfg):
     return None
 
 
-def _find_brace_end(lines, start_idx, *, rust_lifetimes=False):
+_RUST_BLOCK_COMMENT_MARKER = re.compile(r"/\*|\*/")
+_RUST_RAW_START = re.compile(r'(?<!\w)[bc]?r(#*)"')
+
+
+def _find_brace_end(lines, start_idx, *, rust=False):
     """Find the line index of the closing '}' that matches the first '{' at or after start_idx.
 
     Handles string/char literals and // comments. Braces belonging to Go
@@ -273,29 +277,58 @@ def _find_brace_end(lines, start_idx, *, rust_lifetimes=False):
     # `struct` keyword was seen and its opening `{` is expected next.
     type_depth = 0
     pending_type_brace = False
+    # Rust literals and block comments can span lines. Only recognize a new
+    # raw string outside the current literal or comment.
+    raw_end = None
+    in_rust_string = False
+    rust_comment_depth = 0
     for i in range(start_idx, len(lines)):
         line = lines[i]
         j = 0
         while j < len(line):
+            if raw_end is not None:
+                end = line.find(raw_end, j)
+                if end == -1:
+                    break  # Resume inside the same raw string on the next line.
+                j = end + len(raw_end)
+                raw_end = None
+                continue
+            if rust_comment_depth:
+                marker = _RUST_BLOCK_COMMENT_MARKER.search(line, j)
+                if marker is None:
+                    break
+                rust_comment_depth += 1 if marker.group() == '/*' else -1
+                j = marker.end()
+                continue
             ch = line[j]
             # Skip string literals
-            if ch == '"':
-                j += 1
+            if ch == '"' or in_rust_string:
+                if not in_rust_string:
+                    j += 1
                 while j < len(line):
                     if line[j] == '\\':
                         j += 2
                         continue
                     if line[j] == '"':
                         j += 1
+                        in_rust_string = False
                         break
                     j += 1
+                else:
+                    in_rust_string = rust
                 continue
+            if rust and ch in 'rbc':
+                opener = _RUST_RAW_START.match(line, j)
+                if opener:
+                    raw_end = '"' + opener.group(1)
+                    j = opener.end()
+                    continue
             # Skip char literals
             if ch == "'":
                 j += 1
                 # A Rust lifetime starts with an identifier ('a, '_, 'static).
                 # A character such as 'a' has a closing quote after one character.
-                if rust_lifetimes and line[j:j + 1].isidentifier() and line[j + 1:j + 2] != "'":
+                if rust and line[j:j + 1].isidentifier() and line[j + 1:j + 2] != "'":
                     continue
                 while j < len(line):
                     if line[j] == '\\':
@@ -312,6 +345,9 @@ def _find_brace_end(lines, start_idx, *, rust_lifetimes=False):
             # Block comment
             if ch == '/' and j + 1 < len(line) and line[j + 1] == '*':
                 j += 2
+                if rust:
+                    rust_comment_depth = 1
+                    continue
                 while j < len(line):
                     if line[j] == '*' and j + 1 < len(line) and line[j + 1] == '/':
                         j += 2
@@ -512,7 +548,7 @@ def _extract_functions_brace(lines, lang_key, lang_cfg):
                     if '{' in lines[look]:
                         sig_end = look
                         break
-                i = _find_brace_end(lines, sig_end, rust_lifetimes=True) + 1
+                i = _find_brace_end(lines, sig_end, rust=True) + 1
                 continue
             name = m.group(1)
             sig_end = i
@@ -520,7 +556,7 @@ def _extract_functions_brace(lines, lang_key, lang_cfg):
                 if '{' in lines[look]:
                     sig_end = look
                     break
-            end = _find_brace_end(lines, sig_end, rust_lifetimes=True)
+            end = _find_brace_end(lines, sig_end, rust=True)
             functions.append((name, i, end))
             i = end + 1
             continue
