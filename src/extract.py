@@ -256,6 +256,51 @@ def _extract_func_name_brace(signature_text, lang_cfg):
     return None
 
 
+_RUST_BLOCK_COMMENT_MARKER = re.compile(r"/\*|\*/")
+_RUST_LEXEME = re.compile(
+    r'//[^\n]*|/\*'                          # line comment or start of nested block comment
+    r'|(?<!\w)(?P<raw_ident>r#[^\W\d]\w*)'   # consume r#r before an adjacent string
+    r'|(?<!\w)[bc]?r(?P<hashes>#*)"'         # raw string opener, including br and cr
+    r'|"(?:[^"\\]|\\[\s\S])*"'               # ordinary string, possibly multiline
+    r"|'(?:[^'\\\n]|\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|.))'"  # character
+    r"|'"                                  # lifetime or label prefix
+)
+
+
+def _rust_code_lines(lines):
+    """Mask comments and literals for function discovery, preserving source line numbers."""
+    text = '\n'.join(lines)
+    parts = []
+    pos = 0
+    while match := _RUST_LEXEME.search(text, pos):
+        start, end = match.span()
+        parts.append(text[pos:start])
+        if match.group('raw_ident') is not None:
+            parts.append(match.group())
+            pos = end
+            continue
+        hashes = match.group('hashes')
+        if hashes is not None:
+            delimiter = '"' + hashes
+            close = text.find(delimiter, end)
+            end = len(text) if close == -1 else close + len(delimiter)
+        elif text.startswith('/*', start):
+            depth = 1
+            while depth:
+                marker = _RUST_BLOCK_COMMENT_MARKER.search(text, end)
+                if marker is None:
+                    end = len(text)
+                    break
+                depth += 1 if marker.group() == '/*' else -1
+                end = marker.end()
+        # Preserve a string token for signatures such as `pub extern "C" fn`.
+        parts.append('""' if text[start] == '"' or hashes is not None else ' ')
+        parts.append('\n' * text.count('\n', start, end))
+        pos = end
+    parts.append(text[pos:])
+    return ''.join(parts).split('\n')
+
+
 def _find_brace_end(lines, start_idx):
     """Find the line index of the closing '}' that matches the first '{' at or after start_idx.
 
@@ -376,6 +421,10 @@ def _find_brace_end(lines, start_idx):
 
 def _extract_functions_brace(lines, lang_key, lang_cfg):
     """Extract functions from a brace-delimited language source."""
+    if lang_key == 'rust':
+        # Both signature discovery and brace matching need the same lexical context.
+        # Callers use the returned line indices to slice the original source.
+        lines = _rust_code_lines(lines)
     functions = []
     i = 0
     skip_prefixes = lang_cfg["skip_prefixes"]
