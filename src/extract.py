@@ -257,8 +257,9 @@ def _extract_func_name_brace(signature_text, lang_cfg):
 
 
 _RUST_BLOCK_COMMENT_MARKER = re.compile(r"/\*|\*/")
-_RUST_NONCODE = re.compile(
+_RUST_LEXEME = re.compile(
     r'//[^\n]*|/\*'                          # line comment or start of nested block comment
+    r'|(?<!\w)(?P<raw_ident>r#[^\W\d]\w*)'   # consume r#r before an adjacent string
     r'|(?<!\w)[bc]?r(?P<hashes>#*)"'         # raw string opener, including br and cr
     r'|"(?:[^"\\]|\\[\s\S])*"'               # ordinary string, possibly multiline
     r"|'(?:[^'\\\n]|\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|.))'"  # character
@@ -271,9 +272,13 @@ def _rust_code_lines(lines):
     text = '\n'.join(lines)
     parts = []
     pos = 0
-    while match := _RUST_NONCODE.search(text, pos):
+    while match := _RUST_LEXEME.search(text, pos):
         start, end = match.span()
         parts.append(text[pos:start])
+        if match.group('raw_ident') is not None:
+            parts.append(match.group())
+            pos = end
+            continue
         hashes = match.group('hashes')
         if hashes is not None:
             delimiter = '"' + hashes
