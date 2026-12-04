@@ -23,7 +23,7 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 DEMO_ENGLISH = {
     "description": "Demo finding: checks live progress and source navigation; it does not indicate a real defect.",
     "counterexample": "Demo mode does not execute project code, so no real counterexample is available.",
-    "suggestion": "Run a real verification task to obtain findings for your project.",
+    "suggestion": "Run a real analysis task to obtain findings for your project.",
 }
 
 
