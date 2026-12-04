@@ -206,6 +206,10 @@ OpenCode may cache the `@latest` package; to force a refresh, remove `~/.cache/o
 
 ## Quick Start
 
+For local project uploads, verification task management, live progress, source navigation,
+and Chinese reports, run `./start-web.sh` and open <http://127.0.0.1:8080>.
+See the [local Web workbench guide](docs/web-workbench.md).
+
 ```bash
 uv run python main.py <proj_dir> [--resume] [--all-bugs] [--domain-knowledge FILE ...] [--bug-validator FILE] [--submodule PATH [PATH ...]]
 ```
