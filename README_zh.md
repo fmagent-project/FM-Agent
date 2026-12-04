@@ -153,6 +153,9 @@ FM-Agent 会从 `fm-agent.toml` 自动配置 OpenCode 的 provider，因此无�
 
 ## 快速开始
 
+需要通过本地浏览器上传工程、管理验证任务和查看中文报告时，运行 `./start-web.sh`，
+然后打开 <http://127.0.0.1:8080>。详见[本地 Web 工作台说明](docs/web-workbench_zh.md)。
+
 ```bash
 uv run python main.py <proj_dir> [--resume] [--all-bugs] [--domain-knowledge FILE ...] [--bug-validator FILE] [--submodule PATH [PATH ...]]
 ```
