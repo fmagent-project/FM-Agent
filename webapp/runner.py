@@ -207,6 +207,13 @@ class TaskManager:
         if self.database.get(task_id).get("resume"):
             command.append("--resume")
         materials = sorted(path for path in (root / "materials").rglob("*") if path.is_file() and path.suffix.lower() in {".md", ".txt"})
+        for index, path in enumerate(materials):
+            if path.suffix.lower() == ".txt":
+                staged = root / "pipeline_materials" / path.relative_to(root / "materials")
+                staged = staged.with_name(staged.name + ".md")
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                staged.write_text(decode_text(path.read_bytes()), encoding="utf-8")
+                materials[index] = staged
         if materials:
             command.extend(["--domain-knowledge", *(str(path) for path in materials)])
         return command

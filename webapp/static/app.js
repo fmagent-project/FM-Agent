@@ -16,6 +16,7 @@ const state = {
   currentDocument: null,
   selectedIssue: null,
   uploadFiles: [],
+  archiveFile: null,
   selectedUploadPaths: new Set(),
   projectName: "",
   domainFiles: [],
@@ -149,6 +150,8 @@ function bindEvents() {
   $("#severity-filter").addEventListener("change", () => renderIssues(false));
   $("#directory-picker").addEventListener("click", () => $("#directory-input").click());
   $("#directory-input").addEventListener("change", onDirectorySelected);
+  $("#archive-picker").addEventListener("click", () => $("#archive-input").click());
+  $("#archive-input").addEventListener("change", onArchiveSelected);
   $("#select-all-files").addEventListener("change", event => {
     state.selectedUploadPaths = event.target.checked ? new Set(state.uploadFiles.map(item => item.path)) : new Set();
     renderUploadTree();
@@ -1008,13 +1011,15 @@ function openCreateDialog() {
 
 function resetCreateForm() {
   state.uploadPercent = null;
-  state.uploadFiles = []; state.selectedUploadPaths.clear(); state.projectName = ""; state.domainFiles = []; state.intentFiles = [];
+  state.uploadFiles = []; state.archiveFile = null; state.selectedUploadPaths.clear(); state.projectName = ""; state.domainFiles = []; state.intentFiles = [];
+  $("#archive-summary").textContent = "";
   $("#create-form").reset(); $("#upload-tree-wrap").classList.add("hidden"); $("#upload-tree").replaceChildren(); $("#material-files").replaceChildren();
   $("#submit-task").disabled = true; $("#submit-task").textContent = tr("新建任务"); $("#upload-progress-wrap").classList.add("hidden"); $("#upload-progress-wrap").classList.remove("processing");
 }
 
 function onDirectorySelected(event) {
   const files = [...event.target.files]; if (!files.length) return;
+  state.archiveFile = null; $("#archive-input").value = "";
   const first = files[0].webkitRelativePath || files[0].name; const root = first.split("/")[0];
   state.projectName = root || tr("未命名工程");
   state.uploadFiles = files.map(file => {
@@ -1025,6 +1030,18 @@ function onDirectorySelected(event) {
   state.selectedUploadPaths = new Set(state.uploadFiles.map(item => item.path));
   $("#task-name-input").value = state.projectName; $("#upload-root-name").textContent = state.projectName; $("#upload-tree-wrap").classList.remove("hidden");
   renderUploadTree();
+}
+
+function onArchiveSelected(event) {
+  const file = event.target.files[0]; if (!file) return;
+  if (!file.name.toLowerCase().endsWith(".zip")) {
+    event.target.value = ""; toast(tr("请选择 ZIP 文件"), "error"); return;
+  }
+  state.archiveFile = file; state.uploadFiles = []; state.selectedUploadPaths.clear();
+  state.projectName = file.name.slice(0, -4) || file.name;
+  $("#directory-input").value = ""; $("#task-name-input").value = state.projectName;
+  $("#upload-tree-wrap").classList.add("hidden"); $("#upload-tree").replaceChildren();
+  updateUploadSummary();
 }
 
 function renderUploadTree() {
@@ -1038,6 +1055,13 @@ function renderUploadTree() {
 }
 
 function updateUploadSummary() {
+  const archive = state.archiveFile;
+  $("#archive-summary").textContent = archive ? tr("{name} · {size} · 上传后解压验证", { name: archive.name, size: formatBytes(archive.size) }) : "";
+  if (archive) {
+    const limitOk = !state.config || archive.size <= state.config.max_project_bytes;
+    if (!limitOk) $("#archive-summary").textContent += ` · ${tr("ZIP 文件超过上传大小限制")}`;
+    updateCreateAction(limitOk); return;
+  }
   const selected = state.uploadFiles.filter(item => state.selectedUploadPaths.has(item.path)); const bytes = selected.reduce((sum,item) => sum + item.file.size, 0);
   $("#upload-stats").textContent = tr("已选 {selected}/{total} 个文件 · {size}", { selected: selected.length, total: state.uploadFiles.length, size: formatBytes(bytes) });
   const all = selected.length === state.uploadFiles.length && selected.length > 0; const some = selected.length > 0 && !all;
@@ -1062,7 +1086,8 @@ function updateCreateAction(sourceReady = null) {
   const selected = state.uploadFiles.filter(item => state.selectedUploadPaths.has(item.path));
   if (sourceReady == null) {
     const bytes = selected.reduce((sum,item) => sum + item.file.size, 0);
-    sourceReady = selected.length > 0 && (!state.config || (selected.length <= state.config.max_project_files && bytes <= state.config.max_project_bytes));
+    sourceReady = state.archiveFile ? !state.config || state.archiveFile.size <= state.config.max_project_bytes
+      : selected.length > 0 && (!state.config || (selected.length <= state.config.max_project_files && bytes <= state.config.max_project_bytes));
   }
   const requirementBytes = state.intentFiles.reduce((sum,file) => sum + file.size, 0);
   const requirementReady = !state.config || (
@@ -1086,10 +1111,13 @@ function updateCreateAction(sourceReady = null) {
 }
 
 async function createTask(event) {
-  event.preventDefault(); const selected = state.uploadFiles.filter(item => state.selectedUploadPaths.has(item.path)); if (!selected.length) return;
+  event.preventDefault(); const selected = state.uploadFiles.filter(item => state.selectedUploadPaths.has(item.path)); if (!selected.length && !state.archiveFile) return;
   const form = new FormData(); form.append("name", $("#task-name-input").value.trim() || state.projectName); form.append("project_name", state.projectName);
-  form.append("source_paths", JSON.stringify(selected.map(item => item.path)));
-  selected.forEach(item => form.append("source_files", item.file, item.file.name));
+  if (state.archiveFile) form.append("archive", state.archiveFile, state.archiveFile.name);
+  else {
+    form.append("source_paths", JSON.stringify(selected.map(item => item.path)));
+    selected.forEach(item => form.append("source_files", item.file, item.file.name));
+  }
   state.domainFiles.forEach(file => form.append("domain_files", file, file.name));
   state.intentFiles.forEach(file => form.append("intent_files", file, file.name));
   state.creatingTask = true;

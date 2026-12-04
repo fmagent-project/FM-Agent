@@ -175,6 +175,8 @@
           <div class="section-label"><span>1</span><div><strong data-i18n="源码工程">源码工程</strong><small data-i18n="最多 200 个文件、总计 10MB">最多 200 个文件、总计 10MB</small></div></div>
           <input id="directory-input" type="file" webkitdirectory multiple hidden>
           <button id="directory-picker" class="directory-picker" type="button"><span class="folder-art">⌁</span><span><strong data-i18n="选择本地源码目录">选择本地源码目录</strong><small data-i18n="目录内文件默认全部选中，上传前可以取消">目录内文件默认全部选中，上传前可以取消</small></span><b data-i18n="选择目录">选择目录</b></button>
+          <input id="archive-input" type="file" accept=".zip,application/zip" hidden>
+          <div class="archive-upload"><button id="archive-picker" class="button" type="button" data-i18n="或选择 ZIP 文件">或选择 ZIP 文件</button><span id="archive-summary"></span></div>
           <div id="upload-tree-wrap" class="upload-tree-wrap hidden">
             <div class="upload-summary"><label><input id="select-all-files" type="checkbox" checked> <strong id="upload-root-name"></strong></label><span id="upload-stats"></span></div>
             <div id="upload-tree" class="upload-tree"></div>
