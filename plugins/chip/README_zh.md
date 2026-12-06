@@ -3,7 +3,8 @@
 [English](README.md) | [中文](README_zh.md)
 
 内置 `chip` 插件为 Chisel 和 Verilog/SystemVerilog module 生成面向验证的行为规约，随后为
-选定的 root DUT 生成中文《设计与功能检测点文档》。源码范围、阶段规划、提取、依赖排序、
+选定的 root DUT 生成中文《设计与功能检测点文档》。也可根据 RTL 实例树交接分析指定配置下的
+Chisel 设计。源码范围、阶段规划、提取、依赖排序、
 LLM 调度、校验、重试和 trace 均复用公共 Stage 1–6 Pipeline。chip 运行不执行 software
 reasoning 和 bug validation。
 
@@ -22,8 +23,23 @@ uv run python main.py /path/to/hardware-repo --plugin chip
 uv run python main.py /path/to/repo --plugin chip --submodule rtl
 ```
 
-不带 `--resume` 时，FM-Agent 会开始全新运行并替换已有的 `fm_agent/` 工作区。使用相同的
-源码范围和配置续跑中断任务：
+要分析指定配置下的 Chisel 设计，请准备 schema 1 的 `fmagent_handoff.json`，其中包含
+根模块、配置、RTL 实例树和 Scala 源码映射。由交接文件限定分析范围，可用
+`--domain-knowledge` 补充端口摘要。
+
+```bash
+RTL2SPEC_FMAGENT_HANDOFF=/path/to/fmagent_handoff.json \
+uv run python main.py /path/to/chisel-repo --plugin chip
+```
+
+建议只在需要分析的命令上设置 `RTL2SPEC_FMAGENT_HANDOFF`，避免用 `export` 或写入
+`.env`。FM-Agent 会用 `.env` 补充进程环境中缺少的值。规格模式要求进程环境和 `.env`
+里都没有这个变量。若终端已导出该变量，在命令前加 `env -u RTL2SPEC_FMAGENT_HANDOFF`，
+并确认 `.env` 里也没有这个键。将变量设为空串会触发分析请求，并因输入无效而失败。
+FM-Agent 会在调用模型前显示本次模式。
+
+全新运行会先归档已有的 `fm_agent/` 工作区，再读取交接文件。请把交接文件放在
+`fm_agent/` 之外。用相同源码范围和配置可以续跑中断的规格任务：
 
 ```bash
 uv run python main.py /path/to/hardware-repo --plugin chip --resume
@@ -31,7 +47,7 @@ uv run python main.py /path/to/hardware-repo --plugin chip --resume
 
 ## 方言选择
 
-插件会在 Stage 1 前扫描选定的源码范围：
+在规格模式下，插件会在 Stage 1 前扫描选定的源码范围：
 
 | 范围内源码 | 选中的 Profile |
 | --- | --- |
@@ -110,6 +126,8 @@ source fallback 能识别常见 Verilog/SystemVerilog module 声明和直接实�
 
 ## 输出与校验
 
+### 模块规格
+
 每个符合条件的 module 位于 `fm_agent/extracted_functions/` 下，并带有两个相邻的 Markdown
 产物：
 
@@ -151,13 +169,26 @@ uv run python main.py /path/to/hardware-repo --plugin chip --only-spec
 模块资格检查、产物校验和重试保持执行，该模式无需满足总体文档的唯一 root DUT 要求。
 续跑时保留已有设计文档相关文件，其内容属于之前的运行。省略 `--only-spec` 可重新生成文档。
 
+### 交接分析
+
+分析以 RTL 实例树中的 Chisel 模块为目标，其中包括使用具名 `IO(...)` 端口的模块。
+符合条件的模块在 `fm_agent/extracted_functions/` 下与抽取源码并排生成中文
+`*_analysis.md` 和 `*_constraints.md`。分析卡记录模块职责、接口、行为、父约束回应和
+待核实项，约束清单记录对直接子模块的要求。插件校验两份文件，并跳过总体设计文档。
+输入快照和审计记录保存在 `fm_agent/chip_analysis/`。
+
 ## 命令行兼容性
 
-chip plugin 支持 `--resume`、`--submodule`、`--one-phase`、
-`--domain-knowledge`/`--knowledge`、`--extra-edge`、fresh `--isolate` 和
-`--only-spec`。两种模式均不执行 software reasoning 和 bug validation。对 chip，
-`--only-spec` 保留 module specs/info 并跳过总体设计文档；默认软件流程继续使用该参数
-跳过 reasoning 和 bug validation。
+两种模式均支持 `--one-phase`、`--domain-knowledge`/`--knowledge`、`--extra-edge`
+和 `--isolate`。`--submodule` 仅适用于规格模式。规格模式用 `--only-spec` 跳过总体
+设计文档。交接分析默认跳过总体设计文档。
+
+`--resume`、`--resume-from` 和 `FM_AGENT_RESUME=1` 会核对 `fm_agent/chip/mode.json`
+中的模式。续跑分析时，请提供内容相同的交接文件，并保留工作区中的快照。切换模式、
+更换交接文件，或分析工作区的快照丢失、损坏时，请启动全新运行。没有模式记录的工作区
+在没有交接快照时可续跑规格。在没有快照、阶段计划或源码提取目录时，也可开始分析。
+已有快照但尚无模式记录时，需要启动全新运行。当前版本在 `--list-plugin` 中显示为
+`chip V0.2`。
 
 插件拒绝 `--incremental`、`--end-func`、`--all-bugs`、`--bug-validator` 和
 `--estimate`。不支持的组合会在创建或修改运行工作区以及调用 LLM 之前失败。
@@ -165,8 +196,7 @@ chip plugin 支持 `--resume`、`--submodule`、`--one-phase`、
 ## 当前限制
 
 - 一次运行只选择一种方言，不会合并分析 Chisel 和 Verilog。
-- chip Profile 生成 module 规约，未指定 `--only-spec` 时还会生成最终设计文档；
-  两种模式均不执行 software reasoning 和 Bug Validation。
+- 交接分析要求根模块有 Scala 映射。缺少映射的子模块会记入审计，也不会为提取范围增加文件。
 - Chisel source fallback 无法保证完整解析动态依赖或仅在 elaboration 后出现的依赖。
 - Verilog source fallback 是备用 parser，不是完整的 preprocessing 和 elaboration。
 - CIRCT 输入由目标项目的 Chisel 构建产生；FM-Agent 只消费 elaborated `.fir` 或 `.mlir`，

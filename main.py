@@ -330,6 +330,7 @@ def run_pipeline(
         plugin_context_path = os.path.join(work_dir, "plugin_context.json")
         effective_plugin_context = dict(plugin_context or {})
         effective_plugin_context["only_spec"] = bool(only_spec)
+        effective_plugin_context["source_project_dir"] = source_project_dir or proj_dir
         if submodules:
             effective_plugin_context["submodules"] = list(submodules)
         with open(plugin_context_path, "w", encoding="utf-8") as file:

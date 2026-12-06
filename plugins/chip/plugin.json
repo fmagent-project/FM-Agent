@@ -1,6 +1,6 @@
 {
   "name": "chip",
-  "version": "V0.1",
+  "version": "V0.2",
   "configure_function": "configure",
   "unsupported_options": [
     "incremental",
@@ -10,6 +10,14 @@
     "estimate"
   ],
   "stages": {
+    "generate_phase_plan": {
+      "type": "replace",
+      "replace_function": "generate_phase_plan"
+    },
+    "generate_topdown_layers": {
+      "type": "modify",
+      "output_function": "augment_topdown_layers"
+    },
     "generate_specs_and_verification": {
       "type": "modify",
       "input_function": "prepare_spec_generation",
