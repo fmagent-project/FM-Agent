@@ -32,6 +32,8 @@
 
 ## `<ExtractedStem>_constraints.md`
 
+读取 `fm_agent/spec_prompts/phase_01_topdown_layers.json`，按当前模块的 `all_callees` 核对直接依赖。必要时查阅 `fm_agent/chip_analysis/handoff_snapshot.json` 确认实例对应的 Scala 类。两份 JSON 均只读。父模块源码未写出类名的动态或工厂构造子模块也须列入约束。仅为批次中 `artifact_eligible` 为真的硬件模块生成独立文件。
+
 每个已知直接子模块或依赖使用一个 `# Submodule: <ExactDeclaredName>` 一级标题。同类型的多个实例合并在同一节，按需注明实例差异。用编号列表说明调用方依赖的接口、时序、并发及复位保证。叶节点只写精确标记 `(no submodules)`，它与 `# Submodule:` 条目互斥。
 
 不具备 `val io` 的 Bundle、trait 或辅助类只作上下文。父模块可在 `# Submodule:` 条目中说明对这些直接依赖的接口或参数契约，但不给它们生成独立文件。

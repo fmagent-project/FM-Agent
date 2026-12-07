@@ -29,7 +29,11 @@ class ChipAnalysisPromptContract:
             "",
             "逐条回应上游父约束，标明 `满足`、`冲突` 或 `待核实`，并引用源码行号。"
             "顶层填写 `（顶层模块，无父约束）`。",
-            "每个已知直接依赖使用一个 `# Submodule: <ExactDeclaredModuleType>` 节，"
+            "逐个模块读取 `fm_agent/spec_prompts/phase_01_topdown_layers.json` 的 `all_callees`，"
+            "必要时对照 `fm_agent/chip_analysis/handoff_snapshot.json` 核实实例对应的 Scala 类。两份 JSON 均只读。",
+            "动态或工厂构造的直接子模块即使未在父模块源码中具名，也须列入约束。"
+            "只为本批次中具备产物资格的硬件模块生成独立文件。",
+            "每个已知直接依赖使用一个 `# Submodule: <ExactDeclaredName>` 节，"
             "写明调用方要求。没有已知直接依赖时只写 `(no submodules)`。",
             "只写端口、事务和可观测事件所体现的行为，省略内部控制 FSM，"
             "无需 FG/FC/CK 标签。禁止修改源码。",
