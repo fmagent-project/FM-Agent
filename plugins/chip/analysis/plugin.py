@@ -77,8 +77,19 @@ def _layer_numbers(layers: list[dict]) -> dict[str, int]:
     return {name: layer["layer"] for layer in layers for name in layer["functions"]}
 
 
+def _component_ids(names, edges):
+    callees = defaultdict(set)
+    for parent, child in edges:
+        callees[parent].add(child)
+    return {
+        name: index
+        for index, component in enumerate(_tarjan_scc(names, callees))
+        for name in component
+    }
+
+
 def _order_layers(
-    entries: dict, rtl_edges: set[tuple[str, str]],
+    entries: dict, rtl_edges: set[tuple[str, str]], ordered_edges: set[tuple[str, str]],
 ) -> tuple[list[dict], list[tuple[str, str]]]:
     names = set(entries)
     edges = {
@@ -89,26 +100,16 @@ def _order_layers(
     }
     layers = _layer_graph(names, edges)
     positions = _layer_numbers(layers)
-    if all(positions[parent] < positions[child] for parent, child in rtl_edges):
+    if all(positions[parent] < positions[child] for parent, child in ordered_edges):
         return layers, []
 
     rtl_positions = _layer_numbers(_layer_graph(names, rtl_edges))
-    for parent, child in sorted(rtl_edges):
-        if rtl_positions[parent] >= rtl_positions[child]:
-            raise ValueError(f"RTL instance edges cannot strictly order Scala declarations: {parent} -> {child}")
 
     # Preserve the call graph for prompt context. Inside a conflicting SCC,
     # omit static edges that go backwards relative to the RTL-only order.
-    callees = defaultdict(set)
-    for parent, child in edges:
-        callees[parent].add(child)
-    components = {
-        name: index
-        for index, component in enumerate(_tarjan_scc(names, callees))
-        for name in component
-    }
+    components = _component_ids(names, edges)
     conflicting_components = {
-        components[parent] for parent, child in rtl_edges if components[parent] == components[child]
+        components[parent] for parent, child in ordered_edges if components[parent] == components[child]
     }
     ignored = {
         (parent, child) for parent, child in edges - rtl_edges
@@ -150,6 +151,7 @@ def augment_topdown_layers(proj_dir: str) -> None:
         entries_by_declaration[extracted_declaration(work_dir, entry, classifications)].append(entry)
 
     rtl_edges = set()
+    aliases_changed = False
     for parent, child in rtl_declaration_edges(handoff):
         parents, children = entries_by_declaration[parent], entries_by_declaration[child]
         if len(parents) != 1 or len(children) != 1:
@@ -176,6 +178,14 @@ def augment_topdown_layers(proj_dir: str) -> None:
             if name not in neighbors:
                 entry[key] = sorted([*neighbors, name])
                 fields_added.append(key)
+        declared_name = child[0]
+        if declared_name != child_name.rsplit("::", 1)[-1]:
+            by_caller = child_entry.setdefault("phase1_callee_info_names_by_caller", {})
+            aliases = by_caller.get(parent_name, [])
+            if declared_name not in aliases:
+                by_caller[parent_name] = sorted({*aliases, declared_name})
+                record["alias_added"] = declared_name
+                aliases_changed = True
         if fields_added:
             audit["added_edges"].append({**record, "fields_added": fields_added})
         else:
@@ -184,8 +194,11 @@ def augment_topdown_layers(proj_dir: str) -> None:
     positions = {
         entry["name"]: layer["layer"] for layer in data.get("layers", []) for entry in layer["functions"]
     }
-    if audit["added_edges"] or any(positions[parent] >= positions[child] for parent, child in rtl_edges):
-        layers, ignored = _order_layers(entries, rtl_edges)
+    rtl_components = _component_ids(set(entries), rtl_edges)
+    ordered_edges = {(p, c) for p, c in rtl_edges if rtl_components[p] != rtl_components[c]}
+    reorder = bool(audit["added_edges"]) or any(positions[p] >= positions[c] for p, c in ordered_edges)
+    if reorder:
+        layers, ignored = _order_layers(entries, rtl_edges, ordered_edges)
         for layer in layers:
             layer["functions"] = [entries[name] for name in layer["functions"]]
             if not layer["cycle_resolution"]:
@@ -195,5 +208,6 @@ def augment_topdown_layers(proj_dir: str) -> None:
         audit["static_edges_excluded_from_ordering"] = [
             {"parent": parent, "child": child} for parent, child in ignored
         ]
+    if reorder or aliases_changed:
         write_json(topdown_path, data)
     write_json(audit_path, audit)

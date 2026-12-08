@@ -67,7 +67,7 @@ def validate_analysis_card(
 
 def _load_topdown_entries(
     unit_file: Path,
-) -> tuple[Path, dict[str, tuple[int, dict]]] | None:
+) -> tuple[str | None, dict[str, tuple[int, dict]]]:
     unit_path = unit_file.resolve()
     extracted_dir = next(
         (
@@ -79,57 +79,36 @@ def _load_topdown_entries(
         None,
     )
     if extracted_dir is None:
-        return None
+        return None, {}
     work_dir = extracted_dir.parent
     try:
         data = json.loads((work_dir / TOPDOWN_PATH).read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return None
+        return None, {}
 
     entries = {
         entry["name"]: (layer["layer"], entry)
         for layer in data.get("layers", ())
         for entry in layer["functions"]
     }
-    return work_dir, entries
-
-
-def _requires_parent_verdict(unit_file: Path) -> bool:
-    loaded = _load_topdown_entries(unit_file)
-    if loaded is None:
-        return False
-    work_dir, entries = loaded
-    unit_path = unit_file.resolve()
-    for unit_layer, entry in entries.values():
+    for name, (_, entry) in entries.items():
         file = entry.get("file")
         if not isinstance(file, str) or not file:
             continue
         work_relative = file.replace("\\", "/").removeprefix(f"{work_dir.name}/")
-        if (work_dir / work_relative).resolve() != unit_path:
-            continue
-        for key, callers in entry.items():
-            if not _CALLERS_KEY.fullmatch(key):
-                continue
-            for caller_name in callers:
-                if caller_name not in entries:
-                    continue
-                caller_layer, caller = entries[caller_name]
-                if caller_layer < unit_layer and caller.get("artifact_eligible", True) is not False:
-                    return True
-    return False
+        if (work_dir / work_relative).resolve() == unit_path:
+            return name, entries
+    return None, entries
 
 
-def _filter_eligible_dependencies(
-    unit_file: Path, expected_dependencies: tuple[str, ...],
-) -> tuple[str, ...]:
-    loaded = _load_topdown_entries(unit_file)
-    if loaded is None:
-        return expected_dependencies
-    _, entries = loaded
-    return tuple(
-        name
-        for name in expected_dependencies
-        if name not in entries or entries[name][1].get("artifact_eligible", True) is not False
+def _requires_parent_verdict(unit_name, entries) -> bool:
+    if unit_name is None:
+        return False
+    unit_layer, entry = entries[unit_name]
+    return any(
+        entries[name][0] < unit_layer and entries[name][1].get("artifact_eligible", True) is not False
+        for key, callers in entry.items() if _CALLERS_KEY.fullmatch(key)
+        for name in callers if name in entries
     )
 
 
@@ -148,26 +127,27 @@ def _read_markdown(path: Path, errors: list[str]) -> str | None:
 def validate_analysis_artifacts(validation_input: ArtifactValidationInput) -> ArtifactValidationResult:
     errors: list[str] = []
     warnings: list[str] = []
+    unit_name, entries = _load_topdown_entries(validation_input.unit_file)
     analysis_path = validation_input.self_spec
     analysis = _read_markdown(analysis_path, errors)
     if analysis is not None:
         errors.extend(validate_analysis_card(
             analysis, analysis_path,
-            require_parent_verdict=_requires_parent_verdict(validation_input.unit_file),
+            require_parent_verdict=_requires_parent_verdict(unit_name, entries),
         ))
 
     constraints_path = validation_input.dependency_info
     constraints = _read_markdown(constraints_path, errors)
     if constraints is not None:
         errors.extend(validate_dependency_info(constraints, constraints_path))
-        eligible_dependencies = _filter_eligible_dependencies(
-            validation_input.unit_file,
-            tuple(validation_input.expected_dependencies),
-        )
-        missing = {
-            name for name in eligible_dependencies
-            if find_dependency_section(constraints, name) is None
-        }
+        missing = set()
+        for name in validation_input.expected_dependencies:
+            _, dependency = entries.get(name, (None, {}))
+            if dependency.get("artifact_eligible", True) is False:
+                continue
+            aliases = dependency.get("phase1_callee_info_names_by_caller", {}).get(unit_name, ())
+            if find_dependency_section(constraints, name, aliases) is None:
+                missing.add(name)
         if missing:
             warnings.append(
                 f"{constraints_path.name} 缺少以下直接依赖的 `# Submodule:` 条目"
