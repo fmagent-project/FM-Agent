@@ -14,6 +14,10 @@
       "type": "replace",
       "replace_function": "generate_phase_plan"
     },
+    "collect_file_list": {
+      "type": "modify",
+      "output_function": "validate_file_list"
+    },
     "generate_topdown_layers": {
       "type": "modify",
       "output_function": "augment_topdown_layers"

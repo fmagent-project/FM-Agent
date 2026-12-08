@@ -10,6 +10,7 @@ from plugins.chip.analysis.handoff import (
     AUDIT_DIR,
     TOPDOWN_PATH,
     extracted_declaration,
+    extracted_source_path,
     load_handoff,
     resolved_scala_modules,
     resolved_source_files,
@@ -63,6 +64,19 @@ def generate_phase_plan(proj_dir: str) -> None:
             ],
         }],
     })
+
+
+def validate_file_list(proj_dir: str) -> None:
+    """Require at least one extracted unit from the mapped root source."""
+    handoff = load_handoff(proj_dir)
+    root = handoff["root_module"]
+    class_name, source = resolved_scala_modules(handoff)[root]
+    path = Path(proj_dir) / "fm_agent" / "fm_agent_file_list.json"
+    file_list = json.loads(path.read_text(encoding="utf-8"))
+    extracted_dir = Path("extracted_functions")
+    if not any(extracted_source_path(extracted_dir / file) == source for file in file_list):
+        detail = "the Stage 4 file list is empty" if not file_list else "Stage 4 found no extracted units from that file"
+        raise ValueError(f"Root RTL module {root!r} maps to Scala class {class_name!r} in {source!r}, but {detail}")
 
 
 def _layer_graph(names: set[str], edges: set[tuple[str, str]]) -> list[dict]:
@@ -121,7 +135,11 @@ def _order_layers(
 
 
 def augment_topdown_layers(proj_dir: str) -> None:
-    """Add resolved RTL instance edges missing from the public Stage 5 graph."""
+    """Add RTL instance edges to the current Stage 5 graph.
+
+    The audit describes this invocation's changes to that graph. The public
+    Pipeline rebuilds the graph before invoking this hook on resume.
+    """
     handoff = load_handoff(proj_dir)
     work_dir = Path(proj_dir) / "fm_agent"
     topdown_path = work_dir / TOPDOWN_PATH
@@ -132,6 +150,7 @@ def augment_topdown_layers(proj_dir: str) -> None:
         "existing_edges": [],
         "unmatched_edges": [],
         "self_mapped_edges": [],
+        "cyclic_rtl_edges": [],
         "static_edges_excluded_from_ordering": [],
     }
     try:
@@ -151,7 +170,7 @@ def augment_topdown_layers(proj_dir: str) -> None:
         entries_by_declaration[extracted_declaration(work_dir, entry, classifications)].append(entry)
 
     rtl_edges = set()
-    aliases_changed = False
+    graph_changed = False
     for parent, child in rtl_declaration_edges(handoff):
         parents, children = entries_by_declaration[parent], entries_by_declaration[child]
         if len(parents) != 1 or len(children) != 1:
@@ -164,20 +183,21 @@ def augment_topdown_layers(proj_dir: str) -> None:
         parent_entry, child_entry = parents[0], children[0]
         parent_name, child_name = parent_entry["name"], child_entry["name"]
         record = {"parent": parent_name, "child": child_name}
-        if parent_name == child_name:
-            audit["self_mapped_edges"].append(record)
-            continue
-        rtl_edges.add((parent_name, child_name))
+        self_mapped = parent_name == child_name
+        relations = [(parent_entry, "all_callees", child_name)]
+        if not self_mapped:
+            rtl_edges.add((parent_name, child_name))
+            relations.extend([
+                (parent_entry, "phase1_callees", child_name),
+                (child_entry, "phase1_callers", parent_name),
+            ])
         fields_added = []
-        for entry, key, name in (
-            (parent_entry, "all_callees", child_name),
-            (parent_entry, "phase1_callees", child_name),
-            (child_entry, "phase1_callers", parent_name),
-        ):
+        for entry, key, name in relations:
             neighbors = entry.get(key, ())
             if name not in neighbors:
                 entry[key] = sorted([*neighbors, name])
                 fields_added.append(key)
+                graph_changed = True
         declared_name = child[0]
         if declared_name != child_name.rsplit("::", 1)[-1]:
             by_caller = child_entry.setdefault("phase1_callee_info_names_by_caller", {})
@@ -185,8 +205,10 @@ def augment_topdown_layers(proj_dir: str) -> None:
             if declared_name not in aliases:
                 by_caller[parent_name] = sorted({*aliases, declared_name})
                 record["alias_added"] = declared_name
-                aliases_changed = True
-        if fields_added:
+                graph_changed = True
+        if self_mapped:
+            audit["self_mapped_edges"].append(record)
+        elif fields_added:
             audit["added_edges"].append({**record, "fields_added": fields_added})
         else:
             audit["existing_edges"].append(record)
@@ -196,6 +218,9 @@ def augment_topdown_layers(proj_dir: str) -> None:
     }
     rtl_components = _component_ids(set(entries), rtl_edges)
     ordered_edges = {(p, c) for p, c in rtl_edges if rtl_components[p] != rtl_components[c]}
+    audit["cyclic_rtl_edges"] = [
+        {"parent": parent, "child": child} for parent, child in sorted(rtl_edges - ordered_edges)
+    ]
     reorder = bool(audit["added_edges"]) or any(positions[p] >= positions[c] for p, c in ordered_edges)
     if reorder:
         layers, ignored = _order_layers(entries, rtl_edges, ordered_edges)
@@ -208,6 +233,6 @@ def augment_topdown_layers(proj_dir: str) -> None:
         audit["static_edges_excluded_from_ordering"] = [
             {"parent": parent, "child": child} for parent, child in ignored
         ]
-    if reorder or aliases_changed:
+    if reorder or graph_changed:
         write_json(topdown_path, data)
     write_json(audit_path, audit)

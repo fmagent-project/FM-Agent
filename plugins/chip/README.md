@@ -36,6 +36,32 @@ RTL2SPEC_FMAGENT_HANDOFF=/path/to/fmagent_handoff.json \
 uv run python main.py /path/to/chisel-repo --plugin chip
 ```
 
+For a single RTL module `Top` implemented by class `Top` in `src/Top.scala`,
+use this minimal `fmagent_handoff.json`:
+
+```json
+{
+  "schema_version": 1,
+  "root_module": "Top",
+  "config": "DefaultConfig",
+  "max_depth": 0,
+  "max_modules": 1,
+  "modules": [
+    {"rtl_name": "Top", "scala": {"status": "exact", "class": "Top", "path": "src/Top.scala"}}
+  ],
+  "edges": [],
+  "depth_truncated_modules": []
+}
+```
+
+All top-level fields shown are required. Each module needs `rtl_name` and
+`scala.status`. Use `exact`, `explicit`, or `suffix_candidate` with `scala.class`
+and a project-relative `scala.path`. Use `unresolved` for a child without a
+Scala mapping. Each edge uses `parent_rtl` and `child_rtl` to name entries in
+`modules`. If supplied, a non-null `scala.sha256` must be a 64-digit hexadecimal
+digest that matches the mapped file in the checkout being analyzed, including
+on resume.
+
 Set `RTL2SPEC_FMAGENT_HANDOFF` on the command that needs it. Avoid exporting it
 from your shell or setting it in `.env`. FM-Agent loads values from `.env`
 when the process environment lacks them. To run in specification mode, leave

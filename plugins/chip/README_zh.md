@@ -32,6 +32,30 @@ RTL2SPEC_FMAGENT_HANDOFF=/path/to/fmagent_handoff.json \
 uv run python main.py /path/to/chisel-repo --plugin chip
 ```
 
+若 RTL 只有一个 `Top` 模块，由 `src/Top.scala` 中的 `Top` 类实现，可以使用以下
+最小 `fmagent_handoff.json`：
+
+```json
+{
+  "schema_version": 1,
+  "root_module": "Top",
+  "config": "DefaultConfig",
+  "max_depth": 0,
+  "max_modules": 1,
+  "modules": [
+    {"rtl_name": "Top", "scala": {"status": "exact", "class": "Top", "path": "src/Top.scala"}}
+  ],
+  "edges": [],
+  "depth_truncated_modules": []
+}
+```
+
+示例中的顶层字段均为必填。每个模块需要 `rtl_name` 和 `scala.status`。状态为
+`exact`、`explicit` 或 `suffix_candidate` 时，须填写 `scala.class` 和相对项目根目录的
+`scala.path`。没有 Scala 映射的子模块可用 `unresolved`。每条实例边用 `parent_rtl`
+和 `child_rtl` 引用 `modules` 中的模块。`scala.sha256` 可省略，填写非空值时须为
+64 位十六进制摘要，并与本次分析目录中的对应文件一致。续跑时也会核验。
+
 建议只在需要分析的命令上设置 `RTL2SPEC_FMAGENT_HANDOFF`，避免用 `export` 或写入
 `.env`。FM-Agent 会用 `.env` 补充进程环境中缺少的值。规格模式要求进程环境和 `.env`
 里都没有这个变量。若终端已导出该变量，在命令前加 `env -u RTL2SPEC_FMAGENT_HANDOFF`，

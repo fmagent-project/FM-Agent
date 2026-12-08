@@ -199,10 +199,12 @@ def find_dependency_section(
     text: str,
     dependency: str,
     aliases: Sequence[str] = (),
+    *,
+    exact: bool = False,
 ) -> str | None:
     """Return the matching ``# Submodule:`` section without fabricating one."""
     matches = list(_SUBMODULE_HEADING_RE.finditer(text))
-    candidates = set(dependency_names(dependency, aliases))
+    candidates = {dependency} if exact else set(dependency_names(dependency, aliases))
     for index, match in enumerate(matches):
         recorded_name = match.group(1).strip()
         if recorded_name not in candidates:

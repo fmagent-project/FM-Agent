@@ -133,6 +133,12 @@ def generate_phase_plan(proj_dir: str) -> None:
     )
 
 
+def validate_file_list(proj_dir: str) -> None:
+    mode, _ = _run_mode_and_profile(proj_dir)
+    if mode == "analysis":
+        analysis.validate_file_list(proj_dir)
+
+
 def augment_topdown_layers(proj_dir: str) -> None:
     mode, _ = _run_mode_and_profile(proj_dir)
     if mode == "analysis":

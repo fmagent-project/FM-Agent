@@ -2,12 +2,13 @@
 
 import json
 import re
+from collections import defaultdict
 from pathlib import Path
 
-from plugins.chip.validation import find_dependency_section, validate_dependency_info
+from plugins.chip.validation import dependency_names, find_dependency_section, validate_dependency_info
 from src.specification import ArtifactValidationInput, ArtifactValidationResult
 
-from .handoff import TOPDOWN_PATH
+from .handoff import HANDOFF_SNAPSHOT, TOPDOWN_PATH
 
 
 _PARENT_HEADING = "父约束回应"
@@ -21,6 +22,7 @@ ANALYSIS_HEADINGS = (
 _HEADING = re.compile(r"^(#+)\s+(.*)$")
 _CALLERS_KEY = re.compile(r"phase\d+_callers")
 _PARENT_VERDICTS = ("满足", "冲突", "待核实")
+_ALIASES_KEY = "phase1_callee_info_names_by_caller"
 
 
 def validate_analysis_card(
@@ -65,40 +67,45 @@ def validate_analysis_card(
     return errors
 
 
-def _load_topdown_entries(
+def load_topdown_entries(
     unit_file: Path,
-) -> tuple[str | None, dict[str, tuple[int, dict]]]:
+) -> tuple[str | None, dict[str, tuple[int, dict]], bool]:
+    """Find the unit in a layer graph and report whether it belongs to a generated workspace."""
     unit_path = unit_file.resolve()
-    extracted_dir = next(
-        (
-            parent
-            for path in (unit_file.absolute(), unit_path)
-            for parent in path.parents
-            if parent.name == "extracted_functions"
-        ),
-        None,
+    work_dirs = dict.fromkeys(
+        parent.parent.resolve()
+        for path in (unit_file.absolute(), unit_path)
+        for parent in path.parents
+        if parent.name == "extracted_functions"
     )
-    if extracted_dir is None:
-        return None, {}
-    work_dir = extracted_dir.parent
-    try:
-        data = json.loads((work_dir / TOPDOWN_PATH).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None, {}
-
-    entries = {
-        entry["name"]: (layer["layer"], entry)
-        for layer in data.get("layers", ())
-        for entry in layer["functions"]
-    }
-    for name, (_, entry) in entries.items():
-        file = entry.get("file")
-        if not isinstance(file, str) or not file:
+    in_workspace = False
+    for work_dir in work_dirs:
+        try:
+            content = (work_dir / TOPDOWN_PATH).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            in_workspace |= (work_dir / HANDOFF_SNAPSHOT).exists()
             continue
-        work_relative = file.replace("\\", "/").removeprefix(f"{work_dir.name}/")
-        if (work_dir / work_relative).resolve() == unit_path:
-            return name, entries
-    return None, entries
+        except (OSError, UnicodeError):
+            in_workspace = True
+            continue
+
+        in_workspace = True
+        try:
+            entries = {
+                entry["name"]: (layer["layer"], entry)
+                for layer in json.loads(content)["layers"]
+                for entry in layer["functions"]
+            }
+        except (ValueError, TypeError, KeyError):
+            continue
+        for name, (_, entry) in entries.items():
+            file = entry.get("file")
+            if not isinstance(file, str) or not file:
+                continue
+            work_relative = file.replace("\\", "/").removeprefix(f"{work_dir.name}/")
+            if (work_dir / work_relative).resolve() == unit_path:
+                return name, entries, True
+    return None, {}, in_workspace
 
 
 def _requires_parent_verdict(unit_name, entries) -> bool:
@@ -110,6 +117,26 @@ def _requires_parent_verdict(unit_name, entries) -> bool:
         for key, callers in entry.items() if _CALLERS_KEY.fullmatch(key)
         for name in callers if name in entries
     )
+
+
+def dependency_aliases(callee: str, caller: str | None, entries: dict) -> list[str]:
+    _, entry = entries.get(callee, (None, {}))
+    return entry.get(_ALIASES_KEY, {}).get(caller, [])
+
+
+def dependencies_requiring_fqn(caller: str | None, entries: dict) -> set[str]:
+    """Find direct hardware dependencies whose short names or aliases overlap."""
+    _, caller_entry = entries.get(caller, (None, {}))
+    by_name = defaultdict(set)
+    for callee in caller_entry.get("all_callees", ()):
+        _, dependency = entries.get(callee, (None, {}))
+        if dependency.get("artifact_eligible", True) is False:
+            continue
+        aliases = dependency_aliases(callee, caller, entries)
+        for name in dependency_names(callee, aliases):
+            if name != callee:
+                by_name[name].add(callee)
+    return {callee for group in by_name.values() if len(group) > 1 for callee in group}
 
 
 def _read_markdown(path: Path, errors: list[str]) -> str | None:
@@ -127,7 +154,7 @@ def _read_markdown(path: Path, errors: list[str]) -> str | None:
 def validate_analysis_artifacts(validation_input: ArtifactValidationInput) -> ArtifactValidationResult:
     errors: list[str] = []
     warnings: list[str] = []
-    unit_name, entries = _load_topdown_entries(validation_input.unit_file)
+    unit_name, entries, in_workspace = load_topdown_entries(validation_input.unit_file)
     analysis_path = validation_input.self_spec
     analysis = _read_markdown(analysis_path, errors)
     if analysis is not None:
@@ -140,13 +167,15 @@ def validate_analysis_artifacts(validation_input: ArtifactValidationInput) -> Ar
     constraints = _read_markdown(constraints_path, errors)
     if constraints is not None:
         errors.extend(validate_dependency_info(constraints, constraints_path))
+        exact_names = dependencies_requiring_fqn(unit_name, entries)
+        require_exact = in_workspace and unit_name is None
         missing = set()
         for name in validation_input.expected_dependencies:
             _, dependency = entries.get(name, (None, {}))
             if dependency.get("artifact_eligible", True) is False:
                 continue
-            aliases = dependency.get("phase1_callee_info_names_by_caller", {}).get(unit_name, ())
-            if find_dependency_section(constraints, name, aliases) is None:
+            aliases = dependency_aliases(name, unit_name, entries)
+            if find_dependency_section(constraints, name, aliases, exact=require_exact or name in exact_names) is None:
                 missing.add(name)
         if missing:
             warnings.append(

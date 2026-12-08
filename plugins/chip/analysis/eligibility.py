@@ -25,22 +25,14 @@ def prepare_analysis_generation(proj_dir: str) -> None:
     handoff = load_handoff(proj_dir)
     work_dir = Path(proj_dir) / "fm_agent"
     topdown_path = work_dir / TOPDOWN_PATH
-    if not topdown_path.is_file():
-        return
-    content = topdown_path.read_bytes()
-    if not content.strip():
-        return
-
     audit_dir = work_dir / AUDIT_DIR
-    data = json.loads(content)
-    backup_dir = audit_dir / "original_topdown"
-    original, backup_path, resumed = _backup_original_topdown(topdown_path, backup_dir)
-    # Stage 5 regenerates the graph on resume. Refresh the backup if it supplied
-    # a different unannotated graph, and preserve it on repeated Stage 6 calls.
-    if resumed and "eligibility_view" not in data and data != original:
-        write_bytes(backup_path, content)
-
-    targets = set(resolved_scala_modules(handoff).values())
+    content = topdown_path.read_bytes() if topdown_path.is_file() else b""
+    data = json.loads(content) if content.strip() else {"layers": []}
+    resolved = resolved_scala_modules(handoff)
+    targets = set(resolved.values())
+    root = handoff["root_module"]
+    root_declaration = resolved[root]
+    root_matches = 0
     classifications = extracted_module_classifications(proj_dir)
     kept, skipped = [], []
     for layer in data["layers"]:
@@ -70,6 +62,22 @@ def prepare_analysis_generation(proj_dir: str) -> None:
             if declaration is not None:
                 record["scala_class"], record["scala_source"] = declaration
             (kept if eligible else skipped).append(record)
+            if eligible and declaration == root_declaration:
+                root_matches += 1
+
+    if root_matches != 1:
+        class_name, source = root_declaration
+        raise ValueError(
+            f"Root RTL module {root!r} maps to Scala class {class_name!r} in {source!r}, "
+            f"but matched {root_matches} artifact-eligible extracted units; expected exactly one"
+        )
+
+    backup_dir = audit_dir / "original_topdown"
+    original, backup_path, resumed = _backup_original_topdown(topdown_path, backup_dir)
+    # Stage 5 regenerates the graph on resume. Refresh the backup if it supplied
+    # a different unannotated graph, and preserve it on repeated Stage 6 calls.
+    if resumed and "eligibility_view" not in data and data != original:
+        write_bytes(backup_path, content)
 
     data.update(
         artifact_eligible_functions=len(kept),

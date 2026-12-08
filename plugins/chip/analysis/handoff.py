@@ -1,18 +1,23 @@
 """Validate the RTL2Spec handoff and map RTL modules to Scala declarations."""
 
+import hashlib
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from plugins.chip.detection import read_plugin_context
 from plugins.chip.eligibility import _normalize_work_relative_path
+
 HANDOFF_ENV = "RTL2SPEC_FMAGENT_HANDOFF"
 AUDIT_DIR = "chip_analysis"
 HANDOFF_SNAPSHOT = Path(AUDIT_DIR) / "handoff_snapshot.json"
 TOPDOWN_PATH = Path("spec_prompts/phase_01_topdown_layers.json")
 ScalaDeclaration = tuple[str, str]  # declared class name, project-relative source file
+_SCALA_STATUSES = {"exact", "explicit", "suffix_candidate", "unresolved"}
+_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 
 
 def write_bytes(path: Path, content: bytes) -> None:
@@ -83,6 +88,7 @@ def _validate(data: Any, project: Path, source_project: Path | None) -> None:
         raise ValueError("modules exceeds max_modules")
 
     rtl_names = set()
+    source_digests: dict[Path, str] = {}
     for module in data["modules"]:
         if not isinstance(module, dict) or not _nonempty_string(module.get("rtl_name")):
             raise ValueError("each modules entry needs a non-empty rtl_name")
@@ -93,12 +99,27 @@ def _validate(data: Any, project: Path, source_project: Path | None) -> None:
         scala = module.get("scala")
         if not isinstance(scala, dict) or not _nonempty_string(scala.get("status")):
             raise ValueError(f"RTL module {name!r} needs a Scala mapping status")
+        if scala["status"] not in _SCALA_STATUSES:
+            allowed = ", ".join(sorted(_SCALA_STATUSES))
+            raise ValueError(f"RTL module {name!r} has invalid scala.status {scala['status']!r}; expected {allowed}")
         if scala["status"] == "unresolved":
             continue
         if not all(_nonempty_string(scala.get(key)) for key in ("class", "path")):
             raise ValueError(f"resolved RTL module {name!r} needs scala.class and scala.path")
         try:
             scala["path"] = _source_path(scala["path"], project, source_project)
+            expected = scala.get("sha256")
+            if expected is not None:
+                source = project / scala["path"]
+                if not isinstance(expected, str) or _SHA256.fullmatch(expected) is None:
+                    raise ValueError(f"scala.sha256 for {source} must be a 64-digit hexadecimal string")
+                key = source.resolve()
+                if key not in source_digests:
+                    with source.open("rb") as file:
+                        source_digests[key] = hashlib.file_digest(file, "sha256").hexdigest()
+                scala["sha256"] = expected.lower()
+                if source_digests[key] != scala["sha256"]:
+                    raise ValueError(f"scala.sha256 mismatch for {source}")
         except (OSError, ValueError) as exc:
             raise ValueError(f"RTL module {name!r}: {exc}") from exc
 
@@ -192,7 +213,12 @@ def extracted_declaration(work_dir: Path, entry: dict, classifications: dict) ->
     else:
         declared_name = name.rsplit("::", 1)[-1]
     _, relative = _normalize_work_relative_path(work_dir, entry["file"])
-    extracted = Path(relative)
+    source = extracted_source_path(Path(relative))
+    return (declared_name, source) if source is not None else None
+
+
+def extracted_source_path(extracted: Path) -> str | None:
+    """Recover the project-relative Scala source from a work-relative unit path."""
     if len(extracted.parts) < 3 or extracted.parts[0] != "extracted_functions":
         return None
     # Extraction maps path/Foo.scala to extracted_functions/path/Foo-scala/.
@@ -200,4 +226,4 @@ def extracted_declaration(work_dir: Path, entry: dict, classifications: dict) ->
     if not separator:
         return None
     source = Path(*extracted.parts[1:-2], f"{stem}.{extension}")
-    return declared_name, source.as_posix()
+    return source.as_posix()
