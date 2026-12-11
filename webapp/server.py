@@ -19,7 +19,11 @@ from .config import Settings
 from .database import Database, TERMINAL
 from .runner import TaskManager
 from .presentation import issue_view, task_view
-from .service import ServiceError, TaskService
+from .requirements import Preprocessor
+from .service import ServiceError, TaskService, decode_text
+
+
+REVIEW_KINDS = {"requirements": "intent", "domain": "domain"}
 
 
 class Application:
@@ -27,7 +31,8 @@ class Application:
         self.settings = settings
         self.database = Database(settings.data_dir / "tasks.sqlite3")
         self.manager = TaskManager(settings, self.database)
-        self.service = TaskService(settings, self.database, self.manager)
+        self.preprocessor = Preprocessor(settings, self.database, decode_text)
+        self.service = TaskService(settings, self.database, self.manager, self.preprocessor)
         self.csrf_token = secrets.token_urlsafe(32)
 
 
@@ -120,6 +125,8 @@ class Handler(BaseHTTPRequestHandler):
                         "max_files": settings.max_files, "max_project_files": settings.max_files,
                         "max_upload_bytes": settings.max_upload_bytes, "max_project_bytes": settings.max_upload_bytes,
                         "max_material_files": settings.max_material_files, "max_material_bytes": settings.max_material_bytes,
+                        "max_requirement_files": settings.max_requirement_files,
+                        "max_requirement_bytes": settings.max_requirement_bytes,
                         "token": self.app.csrf_token})
             return
         if path == "/api/health":
@@ -127,6 +134,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/tasks":
             self._json({"tasks": self.app.service.list_tasks()})
+            return
+        review = re.fullmatch(r"/api/tasks/([0-9a-f-]{36})/(requirements|domain)", path)
+        if review:
+            self._json(self.app.service.review(review.group(1), REVIEW_KINDS[review.group(2)]))
             return
         match = re.fullmatch(r"/api/tasks/([0-9a-f-]{36})(?:/(source|events|report|logs|tree|material|definition|search|reports|download))?", path)
         if not match:
@@ -195,7 +206,9 @@ class Handler(BaseHTTPRequestHandler):
                 sources = self.app.service.unzip(archives[0][1])
             task = self.app.service.create(fields.get("name", ""), sources,
                                            files.get("domain_files", files.get("materials", [])),
-                                           project_name=fields.get("project_name", ""), intents=files.get("intent_files", []))
+                                           project_name=fields.get("project_name", ""), intents=files.get("intent_files", []),
+                                           requirements=files.get("requirement_files", []),
+                                           organize_domain=fields.get("organize_domain") == "1")
             self._json(task_view(task), 201)
             return
         issue_match = re.fullmatch(r"/api/issues/([0-9a-z_-]{1,140})/(mark|retry)", path)
@@ -209,6 +222,25 @@ class Handler(BaseHTTPRequestHandler):
                 task_id, issue = self.app.database.issue(issue_id)
                 self.app.manager.retry_translation(task_id, issue["fingerprint"], language=query.get("language", ["zh"])[0])
                 self._json(issue_view(task_id, self.app.database.issue(issue_id)[1]))
+            return
+        review = re.fullmatch(r"/api/tasks/([0-9a-f-]{36})/(requirements|domain)/(preview|confirm|regenerate)", path)
+        if review:
+            task_id, route, action = review.groups()
+            kind = REVIEW_KINDS[route]
+            if action == "regenerate":
+                _fields, files = self._multipart() if self.headers.get("Content-Length", "0") != "0" else ({}, {})
+                task = self.app.service.regenerate_review(task_id, kind, files.get("files", []))
+                self._json(task_view(task))
+                return
+            body = self._json_body()
+            if action == "preview":
+                self._json(self.app.service.preview_review(task_id, kind, body.get("markdown")))
+            else:
+                self._json(task_view(self.app.service.confirm_review(task_id, kind, body.get("markdown"))))
+            return
+        if re.fullmatch(r"/api/tasks/[0-9a-f-]{36}/revise", path):
+            task = self.app.service.revise_intent(path.split("/")[3])
+            self._json(task_view(task), 201)
             return
         match = re.fullmatch(r"/api/tasks/([0-9a-f-]{36})/(stop|end|resume|rerun)", path)
         if not match:
@@ -229,6 +261,15 @@ class Handler(BaseHTTPRequestHandler):
         self.app.service.delete(match.group(1))
         self._json({"ok": True})
 
+    def _json_body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0 or length > self.app.settings.max_material_bytes * 2:
+            raise ServiceError("请求内容为空或过大", 413 if length > 0 else 400)
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        if not isinstance(body, dict):
+            raise ServiceError("请求格式错误")
+        return body
+
     def _multipart(self) -> tuple[dict, dict]:
         content_type = self.headers.get("Content-Type", "")
         if not content_type.startswith("multipart/form-data;"):
@@ -236,7 +277,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0:
             raise ServiceError("上传内容为空")
-        if length > self.app.settings.max_upload_bytes + self.app.settings.max_material_bytes * 2 + 2 * 1024 * 1024:
+        settings = self.app.settings
+        if length > settings.max_upload_bytes + settings.max_material_bytes * 2 + settings.max_requirement_bytes + 2 * 1024 * 1024:
             raise ServiceError("上传超过服务端大小限制", 413)
         body = self.rfile.read(length)
         if len(body) != length:
@@ -310,6 +352,7 @@ def main() -> None:
     app = Application(Settings(max_workers=args.workers, demo=args.demo, translate=not args.no_translate, **overrides))
     server = Server((args.host, args.port), app)
     app.manager.start()
+    app.service.recover_preprocessing()
 
     def stop(signum, frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -321,6 +364,7 @@ def main() -> None:
     try:
         server.serve_forever(poll_interval=0.3)
     finally:
+        app.preprocessor.shutdown()
         app.manager.shutdown()
         server.server_close()
 

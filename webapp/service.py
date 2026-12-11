@@ -15,6 +15,7 @@ from .config import Settings
 from .database import Database, TERMINAL, now
 from .markdown_preview import render_markdown_preview
 from .presentation import issue_view, task_view
+from . import requirements as req
 from .search import find_matches
 from .source_navigation import IDENTIFIER, find_symbol_definition, highlight_source_lines
 
@@ -64,14 +65,43 @@ def decode_text(data: bytes) -> str:
 
 
 class TaskService:
-    def __init__(self, settings: Settings, database: Database, manager):
+    def __init__(self, settings: Settings, database: Database, manager, preprocessor=None):
         self.settings = settings
         self.database = database
         self.manager = manager
+        self.preprocessor = preprocessor
+
+    def _check_documents(self, kind: str, uploads: list[tuple[str, bytes]], *, existing: int = 0,
+                         existing_bytes: int = 0) -> None:
+        """Validate raw documents queued for preprocessing (DOCX intent or MD/TXT domain)."""
+        limit_files = self.settings.max_requirement_files if kind == "intent" else self.settings.max_material_files
+        limit_bytes = self.settings.max_requirement_bytes if kind == "intent" else self.settings.max_material_bytes
+        if len(uploads) + existing > limit_files:
+            raise ServiceError(f"{req.KINDS[kind]['label']}原始材料最多 {limit_files} 个文件", 413)
+        if sum(len(data) for _, data in uploads) + existing_bytes > limit_bytes:
+            raise ServiceError(f"{req.KINDS[kind]['label']}原始材料总大小超过限制", 413)
+        for name, data in uploads:
+            safe_path(name)
+            if "/" in name or Path(name).suffix.lower() not in req.KINDS[kind]["suffixes"]:
+                raise ServiceError("需求文档仅支持 DOCX" if kind == "intent" else "领域规约仅支持 Markdown 或 TXT 文件")
+            try:
+                req.extract_docx_text(data, name) if kind == "intent" else decode_text(data)
+            except req.RequirementError as exc:
+                raise ServiceError(str(exc), exc.status) from exc
+        if len({name.casefold() for name, _ in uploads}) != len(uploads):
+            raise ServiceError("上传的原始材料包含重名文件")
 
     def create(self, name: str, sources: list[tuple[str, bytes]], materials: list[tuple[str, bytes]],
-               *, project_name: str = "", intents: list[tuple[str, bytes]] | None = None) -> dict:
+               *, project_name: str = "", intents: list[tuple[str, bytes]] | None = None,
+               requirements: list[tuple[str, bytes]] | None = None, organize_domain: bool = False,
+               intent_draft: str | None = None, cloned_from: str | None = None) -> dict:
         intents = list(intents or [])
+        requirements = list(requirements or [])
+        organize_domain = organize_domain and bool(materials)
+        if (requirements and intent_draft is None) or organize_domain:
+            if self.preprocessor is None:
+                raise ServiceError("需求预处理服务未初始化", 500)
+            self._check_documents("intent", requirements)
         if not sources:
             raise ServiceError("请选择工程目录或 ZIP 文件")
         if len(sources) > self.settings.max_files or max(len(materials), len(intents)) > self.settings.max_material_files:
@@ -105,17 +135,35 @@ class TaskService:
                 destination = project / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(data)
-            for category, uploads in (("domain", materials), ("intent", intents)):
+            for category, uploads in (("domain", [] if organize_domain else materials), ("intent", intents)):
                 directory = root / "materials" / category
                 directory.mkdir(parents=True)
                 for filename, data in uploads:
                     (directory / filename).write_bytes(data)
+            for kind, uploads in (("intent", requirements), ("domain", materials if organize_domain else [])):
+                if uploads:
+                    directory = root / "requirements" / f"{kind}-source"
+                    directory.mkdir(parents=True)
+                    for filename, data in uploads:
+                        (directory / filename).write_bytes(data)
+            if intent_draft is not None:
+                (root / "requirements").mkdir(exist_ok=True)
+                (root / "requirements" / "intent-draft.md").write_text(intent_draft, encoding="utf-8")
+            if intent_draft is not None:
+                kind, status = "intent", "awaiting_confirmation"
+            elif requirements:
+                kind, status = "intent", "preprocessing"
+            elif organize_domain:
+                kind, status = "domain", "domain_preprocessing"
+            else:
+                kind, status = None, "queued"
             (root / "manifest.json").write_text(json.dumps(paths, ensure_ascii=False), encoding="utf-8")
             self._initialize_git(project)
             task = self.database.create({
                 "id": task_id, "name": str(name).strip()[:120] or "未命名验证任务",
                 "project_name": str(project_name).strip()[:160] or "工程源码", "file_count": len(paths),
-                "status": "queued", "phase": "等待调度", "stage": 0,
+                "status": status, "phase": req.PHASES[kind][1 if intent_draft is not None else 0] if kind else "等待调度",
+                "stage": 0, "cloned_from": cloned_from,
                 "created_at": now(), "updated_at": now(), "finished_at": None,
                 "total": 0, "specs": 0, "verified": 0, "errors": 0,
                 "source_file": "", "function_name": "", "error": "", "demo": self.settings.demo,
@@ -123,8 +171,153 @@ class TaskService:
         except BaseException:
             shutil.rmtree(root, ignore_errors=True)
             raise
-        self.manager.notify()
+        if status in {"preprocessing", "domain_preprocessing"}:
+            self.preprocessor.submit(task_id, kind)
+        else:
+            self.manager.notify()
         return task
+
+    # ---------------------------------------------------- requirement review
+
+    def recover_preprocessing(self) -> None:
+        """Resume preprocessing interrupted by a service restart."""
+        for task in self.database.tasks():
+            if bool(task.get("demo", False)) != self.settings.demo:
+                continue
+            for kind, (processing, _ready, _failed) in req.STATUSES.items():
+                if task["status"] == processing:
+                    self.preprocessor.submit(task["id"], kind)
+
+    def _review_paths(self, task_id: str, kind: str) -> dict[str, Path]:
+        if kind not in req.KINDS:
+            raise ServiceError("接口不存在", 404)
+        root = self.settings.task_dir(task_id) / "requirements"
+        return {"sources": root / f"{kind}-source", "draft": root / f"{kind}-draft.md", "meta": root / f"{kind}-meta.json"}
+
+    def _rendered_categories(self, markdown: str) -> list[dict]:
+        categories = req.parse_categories(markdown)
+        for category in categories:
+            category["rendered_html"] = render_markdown_preview(category["content"]) if category["content"] else ""
+        return categories
+
+    def review(self, task_id: str, kind: str) -> dict:
+        task = self.database.get(task_id)
+        paths = self._review_paths(task_id, kind)
+        try:
+            meta = json.loads(paths["meta"].read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+        if not meta.get("documents") and paths["sources"].is_dir():
+            meta["documents"] = [{"name": path.name} for path in sorted(paths["sources"].iterdir()) if path.is_file()]
+        try:
+            markdown = req.number_rules(paths["draft"].read_text(encoding="utf-8"), req.KINDS[kind]["namespace"])
+        except OSError:
+            markdown = ""
+        return {"kind": kind, "status": task["status"], "phase": task["phase"], "error": task.get("error", ""),
+                "markdown": markdown, "categories": self._rendered_categories(markdown),
+                "documents": meta.get("documents", []), "model": meta.get("model", "")}
+
+    def _expect(self, task_id: str, kind: str, statuses: tuple[str, ...]) -> dict:
+        task = self.database.get(task_id)
+        if task["status"] not in statuses:
+            raise ServiceError(f"当前任务没有等待处理的{req.KINDS[kind]['label']}", 409)
+        return task
+
+    def _numbered(self, kind: str, markdown: str) -> str:
+        if not isinstance(markdown, str) or not markdown.strip():
+            raise ServiceError(f"{req.KINDS[kind]['label']}不能为空")
+        content = req.number_rules(markdown.strip(), req.KINDS[kind]["namespace"]) + "\n"
+        if len(content.encode("utf-8")) > self.settings.max_material_bytes:
+            raise ServiceError(f"{req.KINDS[kind]['label']}超过验证材料大小限制", 413)
+        return content
+
+    def preview_review(self, task_id: str, kind: str, markdown: str) -> dict:
+        self._review_paths(task_id, kind)
+        self._expect(task_id, kind, (req.STATUSES[kind][1],))
+        return {"categories": self._rendered_categories(self._numbered(kind, markdown))}
+
+    def confirm_review(self, task_id: str, kind: str, markdown: str) -> dict:
+        paths = self._review_paths(task_id, kind)
+        content = self._numbered(kind, markdown)
+        with self.manager.lock:
+            self._expect(task_id, kind, (req.STATUSES[kind][1],))
+            if not any(category["content"] for category in req.parse_categories(content)):
+                raise ServiceError(f"{req.KINDS[kind]['label']}没有可识别的分类内容")
+            paths["draft"].write_text(content, encoding="utf-8")
+            output = self.settings.task_dir(task_id) / "materials" / kind
+            output.mkdir(parents=True, exist_ok=True)
+            (output / req.KINDS[kind]["output"]).write_text(content, encoding="utf-8")
+            domain = self._review_paths(task_id, "domain")
+            needs_domain = (kind == "intent" and domain["sources"].is_dir() and not domain["draft"].is_file()
+                            and any(path.is_file() for path in domain["sources"].iterdir()))
+            if needs_domain:
+                task = self.database.update(task_id, status="domain_preprocessing", phase=req.PHASES["domain"][0], error="")
+            else:
+                task = self.database.update(task_id, status="queued", phase="等待调度", error="")
+        if needs_domain:
+            self.preprocessor.submit(task_id, "domain")
+        else:
+            self.manager.notify()
+        return task
+
+    def regenerate_review(self, task_id: str, kind: str, uploads: list[tuple[str, bytes]]) -> dict:
+        paths = self._review_paths(task_id, kind)
+        with self.manager.lock:
+            self._expect(task_id, kind, req.STATUSES[kind][1:])
+            if self.preprocessor.is_active(task_id):
+                raise ServiceError("整理正在进行，请稍候", 409)
+            existing = {path.name.casefold(): path for path in paths["sources"].iterdir()
+                        if path.is_file()} if paths["sources"].is_dir() else {}
+            kept = [path for key, path in existing.items() if key not in {name.casefold() for name, _ in uploads}]
+            self._check_documents(kind, uploads, existing=len(kept), existing_bytes=sum(path.stat().st_size for path in kept))
+            if not uploads and not existing:
+                raise ServiceError(f"请先上传{req.KINDS[kind]['label']}原始材料")
+            paths["sources"].mkdir(parents=True, exist_ok=True)
+            for name, data in uploads:
+                (paths["sources"] / existing.get(name.casefold(), paths["sources"] / name).name).write_bytes(data)
+            task = self.database.update(task_id, status=req.STATUSES[kind][0], phase=req.PHASES[kind][0], error="")
+        self.preprocessor.submit(task_id, kind)
+        return task
+
+    def revise_intent(self, task_id: str) -> dict:
+        """Create a successor task whose design intent can be edited before verifying again."""
+        task = self.detail(task_id)
+        if task["status"] not in TERMINAL:
+            raise ServiceError("请先停止任务再调整设计意图", 409)
+        root = self.settings.task_dir(task_id)
+        draft = self._current_intent(task_id)
+        if not draft:
+            raise ServiceError("当前任务没有可调整的设计意图", 409)
+        sources = self._review_paths(task_id, "intent")["sources"]
+        # Uploaded Markdown intent is kept as-is when the draft came from DOCX; otherwise it is folded into the draft.
+        folded = not self._review_paths(task_id, "intent")["draft"].is_file()
+        intents = [] if folded else [
+            (item["path"], self._material_path(task_id, "intent", item["path"]).read_bytes())
+            for item in task["materials"] if item["category"] == "intent" and item["path"] != req.KINDS["intent"]["output"]]
+        return self.create(
+            task["name"][:110] + "（调整设计意图）",
+            [(path, contained_file(root / "project", path).read_bytes()) for path in task["files"]],
+            [(item["path"], self._material_path(task_id, "domain", item["path"]).read_bytes())
+             for item in task["materials"] if item["category"] == "domain"],
+            project_name=task["project_name"], intents=intents, intent_draft=draft, cloned_from=task_id,
+            requirements=[(path.name, path.read_bytes()) for path in sorted(sources.iterdir())
+                          if path.is_file()] if sources.is_dir() else [],
+        )
+
+    def _current_intent(self, task_id: str) -> str:
+        draft = self._review_paths(task_id, "intent")["draft"]
+        if draft.is_file() and draft.read_text(encoding="utf-8").strip():
+            return draft.read_text(encoding="utf-8")
+        parts = [(item["path"], decode_text(self._material_path(task_id, "intent", item["path"]).read_bytes()).strip())
+                 for item in self.materials(task_id) if item["category"] == "intent"]
+        parts = [(name, text) for name, text in parts if text]
+        if not parts:
+            return ""
+        combined = "\n\n".join(f"#### 来源材料：{name}\n\n{text}" for name, text in parts)
+        categories = req.parse_categories(combined)
+        if not any(category["content"] for category in categories):
+            categories[0]["content"] = combined
+        return req.compose(categories, "intent")
 
     @staticmethod
     def _initialize_git(project: Path) -> None:
@@ -171,6 +364,12 @@ class TaskService:
         task["original_report"] = (root / "project/fm_agent/report.html").is_file()
         task["last_event_id"] = last_event
         task["reports"] = self.report_availability(task_id)
+        intent, domain = self._review_paths(task_id, "intent"), self._review_paths(task_id, "domain")
+        task["has_intent_sources"] = intent["sources"].is_dir() and any(intent["sources"].iterdir())
+        task["has_domain_sources"] = domain["sources"].is_dir() and any(domain["sources"].iterdir())
+        # The client combines this with the live status, which changes without a detail reload.
+        task["can_revise_intent"] = intent["draft"].is_file() or any(
+            item["category"] == "intent" for item in task["materials"])
         return task
 
     def list_tasks(self) -> list[dict]:
@@ -222,11 +421,26 @@ class TaskService:
         path = self._material_path(task_id, category, name)
         content, encoding = decode_text_info(path.read_bytes())
         folder = "领域规约" if category == "domain" else "设计意图"
+        categories = self._material_categories(content)
         return {"path": name, "display_path": f"{folder}/{name}", "content": content,
                 "encoding": encoding, "size": path.stat().st_size,
-                "categories": [{"key": "original", "title": folder, "description": "上传的原始验证材料",
+                "categories": categories or [{"key": "original", "title": folder, "description": "上传的原始验证材料",
                                 "content": content, "start_line": 0, "content_start_line": 1,
                                 "end_line": len(content.splitlines()), "rendered_html": render_markdown_preview(content)}]}
+
+    @staticmethod
+    def _material_categories(content: str) -> list[dict]:
+        """Split categorized (confirmed) material into categories with absolute line anchors."""
+        categories = [item for item in req.parse_categories(content) if item["start_line"] is not None]
+        if not categories:
+            return []
+        lines = content.replace("\r\n", "\n").split("\n")
+        for item in categories:
+            body = lines[item["start_line"]:item["end_line"]]
+            leading = next((index for index, line in enumerate(body) if line.strip()), len(body))
+            item["content_start_line"] = item["start_line"] + 1 + leading
+            item["rendered_html"] = render_markdown_preview("\n".join(body[leading:]).rstrip(), item["content_start_line"])
+        return categories
 
     def source(self, task_id: str, relative: str) -> dict:
         self.database.get(task_id)
@@ -329,7 +543,10 @@ class TaskService:
     def delete(self, task_id: str) -> None:
         with self.manager.lock:
             task = self.database.get(task_id)
-            if task["status"] not in TERMINAL or task_id in self.manager.active or self.manager.is_enriching(task_id):
+            reviewing = task["status"] in req.REVIEW_STATUSES
+            if reviewing and self.preprocessor and self.preprocessor.is_active(task_id):
+                raise ServiceError("规约整理正在进行，请等待完成后再删除", 409)
+            if (task["status"] not in TERMINAL and not reviewing) or task_id in self.manager.active or self.manager.is_enriching(task_id):
                 raise ServiceError("请先停止任务再删除", 409)
             shutil.rmtree(self.settings.task_dir(task_id))
             self.database.delete(task_id)
