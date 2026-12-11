@@ -199,18 +199,20 @@ def find_dependency_section(
     text: str,
     dependency: str,
     aliases: Sequence[str] = (),
+    *,
+    exact: bool = False,
 ) -> str | None:
-    """Return the matching ``# Submodule:`` section without fabricating one."""
+    """Prefer the exact dependency heading, then try short names and aliases."""
     matches = list(_SUBMODULE_HEADING_RE.finditer(text))
-    candidates = set(dependency_names(dependency, aliases))
-    for index, match in enumerate(matches):
-        recorded_name = match.group(1).strip()
-        if recorded_name not in candidates:
-            continue
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-        section = text[match.start():end].strip()
-        return section or None
-    return None
+    names = [match.group(1).strip() for match in matches]
+    index = next((i for i, name in enumerate(names) if name == dependency), None)
+    if index is None and not exact:
+        candidates = set(dependency_names(dependency, aliases))
+        index = next((i for i, name in enumerate(names) if name in candidates), None)
+    if index is None:
+        return None
+    end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+    return text[matches[index].start():end].strip() or None
 
 
 class HardwareArtifactValidator:

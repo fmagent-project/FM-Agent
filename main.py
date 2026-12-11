@@ -330,10 +330,12 @@ def run_pipeline(
         plugin_context_path = os.path.join(work_dir, "plugin_context.json")
         effective_plugin_context = dict(plugin_context or {})
         effective_plugin_context["only_spec"] = bool(only_spec)
+        effective_plugin_context["source_project_dir"] = os.fsdecode(source_project_dir or proj_dir)
         if submodules:
             effective_plugin_context["submodules"] = list(submodules)
+        context_json = json.dumps(effective_plugin_context, indent=2)
         with open(plugin_context_path, "w", encoding="utf-8") as file:
-            json.dump(effective_plugin_context, file, indent=2)
+            file.write(context_json)
         if plugin_config.configure_hook is not None:
             with bind_profile_session(profile_session):
                 run_plugin_hook(
