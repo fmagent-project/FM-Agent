@@ -34,9 +34,16 @@ def issue_view(task_id: str, issue: dict) -> dict:
     raw["动态验证结论"] = confirmation_names.get(issue.get("confirmation_status"), "等待动态验证")
     if issue.get("validation"):
         raw["动态验证结果"] = issue["validation"]
+    reasons_en = english.get("spec_reasons") or {}
+    traced = chinese.get("violated_specs")
+    violated = None if traced is None else [
+        {**item, "reason_en": reasons_en.get(item.get("rule_id"), "")} for item in traced
+    ]
     return {
         **issue,
         "id": f"{task_id}_{issue['fingerprint']}",
+        "violated_specs": violated,
+        "trace_candidates": chinese.get("trace_candidates", 0),
         "task_id": task_id,
         "description_zh": chinese.get("description", ""),
         "counterexample_zh": chinese.get("counterexample", ""),

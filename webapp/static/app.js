@@ -34,12 +34,28 @@ const state = {
   serviceStatus: "connecting",
   uploadPercent: null,
   creatingTask: false,
+  requirementReview: null,
+  requirementCategories: [],
+  selectedRequirementCategory: null,
+  requirementViewMode: "preview",
+  requirementPreviewRequest: 0,
+  newRequirementFiles: [],
 };
 
 const STATUS = {
   queued: "排队中", running: "验证中", cancelling: "停止中",
   completed: "验证完成", failed: "失败", cancelled: "已取消",
+  preprocessing: "需求预处理中", awaiting_confirmation: "待确认设计意图", preprocess_failed: "预处理失败",
+  domain_preprocessing: "领域规约整理中", awaiting_domain_confirmation: "待确认领域规约",
+  domain_preprocess_failed: "领域规约整理失败",
 };
+
+const DOMAIN_STATUSES = new Set(["domain_preprocessing", "awaiting_domain_confirmation", "domain_preprocess_failed"]);
+const REQUIREMENT_STATUSES = new Set(["preprocessing", "awaiting_confirmation", "preprocess_failed", ...DOMAIN_STATUSES]);
+const isReviewMode = task => REQUIREMENT_STATUSES.has(task?.status);
+const isDomainReview = () => DOMAIN_STATUSES.has(state.selectedTask?.status);
+const reviewRoute = () => isDomainReview() ? "domain" : "requirements";
+const isDocx = file => file.name.toLowerCase().endsWith(".docx");
 
 const PHASE_STAGE = {
   "生成验证阶段计划": 1,
@@ -177,6 +193,17 @@ function bindEvents() {
     }
   });
   $("#language-toggle").addEventListener("click", switchLanguage);
+  $("#organize-domain").addEventListener("change", renderMaterials);
+  $("#adjust-intent-button").addEventListener("click", reviseIntent);
+  $("#requirement-regenerate").addEventListener("click", regenerateRequirements);
+  $("#requirement-retry").addEventListener("click", regenerateRequirements);
+  $("#requirement-confirm").addEventListener("click", confirmRequirements);
+  $("#requirement-new-files").addEventListener("change", event => {
+    state.newRequirementFiles = [...event.target.files]; renderRequirementStage();
+  });
+  $("#requirement-category-content").addEventListener("input", onRequirementCategoryInput);
+  $("#requirement-view-preview").addEventListener("click", () => setRequirementViewMode("preview"));
+  $("#requirement-view-edit").addEventListener("click", () => setRequirementViewMode("edit"));
 }
 
 function toggleTaskSidebar() {
@@ -289,7 +316,7 @@ async function refreshTasksQuietly() {
     if (state.selectedTask) {
       const latest = state.tasks.find(item => item.id === state.selectedTask.id);
       if (latest && Number(latest.revision || 0) >= Number(state.selectedTask.revision || 0)) {
-        Object.assign(state.selectedTask, latest); renderTaskHeader();
+        applyTaskUpdate(latest);
       }
     }
   } catch { /* SSE and the status indicator already communicate connectivity. */ }
@@ -344,9 +371,13 @@ async function selectTask(taskId) {
     $("#empty-state").classList.add("hidden"); $("#task-view").classList.remove("hidden");
     state.treeFiles = tree.files; state.materialFiles = tree.materials || [];
     state.logs = logs.lines.map(line => ({ line, stream: "process" }));
-    renderTaskList(); renderTaskHeader(); renderFileTree(); renderIssues(false); renderLogs(); clearSource();
+    state.requirementReview = null; state.requirementCategories = []; state.selectedRequirementCategory = null;
+    state.requirementViewMode = "preview"; state.requirementPreviewRequest += 1;
+    state.newRequirementFiles = []; $("#requirement-new-files").value = "";
+    renderTaskList(); renderTaskHeader(); renderTaskMode(); renderFileTree(); renderIssues(false); renderLogs(); clearSource();
     requestAnimationFrame(constrainPanelWidths);
     connectEvents(taskId, task.last_event_id || 0);
+    if (isReviewMode(task)) { renderRequirementStage(); await loadRequirementReview(); }
   } catch (error) { if (request === state.selectionRequest) toast(error.message, "error"); }
 }
 
@@ -393,6 +424,7 @@ function renderTaskHeader() {
   endButton.textContent = task.status === "cancelling" ? tr("正在结束…") : tr("结束任务");
   $("#resume-button").classList.toggle("hidden", !["failed","cancelled"].includes(task.status));
   $("#rerun-button").classList.toggle("hidden", task.status !== "completed");
+  $("#adjust-intent-button").classList.toggle("hidden", !task.can_revise_intent || !["completed", "failed", "cancelled"].includes(task.status));
   $("#task-error").classList.toggle("hidden", !task.error || task.status === "completed");
   $("#task-error").textContent = tr(task.error || "");
   $("#issue-tab-count").textContent = task.issue_count || 0;
@@ -455,9 +487,9 @@ function connectEvents(taskId, after) {
     const payload = JSON.parse(event.data);
     if (state.eventSource !== source || !state.selectedTask || payload.task.id !== state.selectedTask.id) return;
     if (Number(payload.task.revision || 0) < Number(state.selectedTask.revision || 0)) return;
-    Object.assign(state.selectedTask, payload.task); renderTaskHeader();
     const item = state.tasks.find(task => task.id === payload.task.id); if (item) Object.assign(item, payload.task);
     renderTaskList();
+    applyTaskUpdate(payload.task);
   };
   source.addEventListener("task.updated", handleTask);
   source.addEventListener("issue.created", event => upsertIssue(JSON.parse(event.data).issue, true));
@@ -768,9 +800,9 @@ function markSearchText(element, column, length) {
 }
 
 function countMaterialRules(content) {
-  const lines = String(content || "").split("\n");
-  const count = lines.filter(line => /^\s*(?:[-*+] |\d+[.)] )/.test(line)).length;
-  return count || (String(content || "").trim() ? 1 : 0);
+  const bullets = String(content || "").split("\n").filter(line => /^\s*(?:[-*+] |\d+[.)] )/.test(line));
+  if (!bullets.length) return String(content || "").trim() ? 1 : 0;
+  return bullets.filter(line => !line.includes("识别到明确约束")).length;
 }
 
 function renderMaterialCategories(payload, options = {}) {
@@ -950,6 +982,8 @@ function issueCard(issue) {
     example.append(label, content); body.append(example);
   }
   if (suggestionText) { const label = document.createElement("h4"); label.textContent = tr("修改建议"); const suggestion = document.createElement("p"); suggestion.textContent = suggestionText; body.append(label, suggestion); }
+  const traceSection = issueTrace(issue, english);
+  if (traceSection) body.append(traceSection);
   const rawDetails = document.createElement("details"); rawDetails.className = "raw-report";
   const rawSummary = document.createElement("summary"); rawSummary.textContent = tr("查看解读前的原始验证报告");
   const rawContent = document.createElement("pre"); rawContent.textContent = JSON.stringify(issue.raw || {}, null, 2);
@@ -961,6 +995,48 @@ function issueCard(issue) {
   actions.append(locate, status);
   if (enrichmentStatus === "failed" || enrichmentStatus === "ready") { const retry = document.createElement("button"); retry.type = "button"; retry.className = "link-button"; retry.textContent = enrichmentStatus === "ready" ? tr("重新解读") : tr("重新生成"); retry.addEventListener("click", () => retryEnrichment(issue.id)); actions.append(retry); }
   body.append(actions); card.append(head, body); return card;
+}
+
+const SPEC_KIND_NAMES = { intent: "设计意图", domain: "领域规约", code: "函数规约" };
+
+function issueTrace(issue, english) {
+  const rules = issue.violated_specs;
+  const tracing = rules == null && ["pending", "enriching"].includes(issue.enrichment_status);
+  if (rules == null && !tracing) return null;
+  const trace = document.createElement("details"); trace.className = "issue-trace";
+  const heading = document.createElement("summary");
+  heading.textContent = tracing ? tr("违反的规约 · 待追溯")
+    : rules.length ? tr("违反的规约 · {count} 条", { count: rules.length }) : tr("违反的规约 · 未定位");
+  trace.append(heading);
+  (rules || []).forEach(rule => {
+    const item = document.createElement("div"); item.className = "issue-trace-item";
+    const button = document.createElement("button"); button.type = "button"; button.className = "issue-trace-link";
+    const kind = tr(SPEC_KIND_NAMES[rule.kind] || "规约");
+    button.textContent = `【${rule.rule_id}】${kind}${rule.category ? ` · ${rule.category}` : ""} ↗`;
+    button.title = rule.source_line ? `${rule.source_file}:${rule.source_line}` : rule.source_file;
+    button.addEventListener("click", () => navigateToSpec(rule));
+    const content = document.createElement("p"); content.textContent = rule.content;
+    const reason = document.createElement("small");
+    reason.textContent = tr("对应证据：“{quote}” · {reason}", { quote: rule.evidence_quote, reason: (english && rule.reason_en) || rule.reason });
+    item.append(button, content, reason); trace.append(item);
+  });
+  if (!rules?.length) {
+    const empty = document.createElement("p"); empty.className = "issue-trace-empty";
+    empty.textContent = tracing ? tr("正在根据原始验证证据查找对应条款…")
+      : issue.trace_candidates ? tr("现有证据不足以可靠定位违反的具体条款，请人工核对原始报告。") : tr("没有可追溯的规约条款。");
+    trace.append(empty);
+  }
+  return trace;
+}
+
+function navigateToSpec(rule) {
+  if (rule.kind === "code") {
+    openSource(rule.source_file, rule.source_line, rule.source_line, { ruleId: rule.rule_id });
+    return;
+  }
+  const file = state.materialFiles.find(item => item.category === rule.kind && item.path === rule.source_file);
+  if (!file) { toast(tr("对应规约文件不在当前任务的材料中"), "error"); return; }
+  openMaterial(file, { ruleId: rule.rule_id, searchMatch: { line: rule.source_line || 1, column: 1, length: 0 } });
 }
 
 function selectIssue(issue) {
@@ -1073,7 +1149,9 @@ function updateUploadSummary() {
 
 function renderMaterials() {
   const wrap = $("#material-files"); wrap.replaceChildren();
-  [[tr("领域规约"), state.domainFiles], [tr("设计意图"), state.intentFiles]].forEach(([type, files]) => files.forEach(file => {
+  const intents = state.intentFiles.filter(file => !isDocx(file)), requirements = state.intentFiles.filter(isDocx);
+  const domainLabel = $("#organize-domain").checked ? tr("领域规约（待整理）") : tr("领域规约");
+  [[domainLabel, state.domainFiles], [tr("设计意图"), intents], [tr("需求文档（待整理）"), requirements]].forEach(([type, files]) => files.forEach(file => {
     const chip = document.createElement("span"); chip.className = "material-chip";
     const kind = document.createElement("b"); kind.textContent = type; const name = document.createElement("span"); name.textContent = `${file.name} · ${formatBytes(file.size)}`;
     chip.append(kind, name); wrap.append(chip);
@@ -1089,10 +1167,12 @@ function updateCreateAction(sourceReady = null) {
     sourceReady = state.archiveFile ? !state.config || state.archiveFile.size <= state.config.max_project_bytes
       : selected.length > 0 && (!state.config || (selected.length <= state.config.max_project_files && bytes <= state.config.max_project_bytes));
   }
-  const requirementBytes = state.intentFiles.reduce((sum,file) => sum + file.size, 0);
+  const intents = state.intentFiles.filter(file => !isDocx(file)), documents = state.intentFiles.filter(isDocx);
+  const sum = files => files.reduce((total, file) => total + file.size, 0);
   const requirementReady = !state.config || (
-    state.intentFiles.length <= state.config.max_material_files
-    && requirementBytes <= state.config.max_material_bytes
+    intents.length <= state.config.max_material_files && sum(intents) <= state.config.max_material_bytes
+    && documents.length <= (state.config.max_requirement_files ?? 10)
+    && sum(documents) <= (state.config.max_requirement_bytes ?? 20 * 1024 * 1024)
   );
   const domainBytes = state.domainFiles.reduce((sum, file) => sum + file.size, 0);
   const domainReady = !state.config || (
@@ -1119,7 +1199,9 @@ async function createTask(event) {
     selected.forEach(item => form.append("source_files", item.file, item.file.name));
   }
   state.domainFiles.forEach(file => form.append("domain_files", file, file.name));
-  state.intentFiles.forEach(file => form.append("intent_files", file, file.name));
+  state.intentFiles.forEach(file => form.append(isDocx(file) ? "requirement_files" : "intent_files", file, file.name));
+  const preprocessing = state.intentFiles.some(isDocx) || ($("#organize-domain").checked && state.domainFiles.length > 0);
+  if ($("#organize-domain").checked) form.append("organize_domain", "1");
   state.creatingTask = true;
   const submit = $("#submit-task"); submit.disabled = true; $("#upload-progress-wrap").classList.remove("hidden");
   try {
@@ -1128,7 +1210,7 @@ async function createTask(event) {
       $("#upload-progress").style.width = `${percent}%`; $("#upload-progress-text").textContent = percent >= 100 ? tr("正在创建任务…") : tr("正在上传… {percent}%", { percent });
     });
     $("#create-dialog").close(); await loadTasks(); await selectTask(task.id);
-    toast(tr("任务已创建，正在排队验证"));
+    toast(tr(preprocessing ? "任务已创建，正在整理规约材料" : "任务已创建，正在排队验证"));
   } catch (error) {
     toast(error.message, "error"); submit.disabled = false;
   } finally { state.creatingTask = false; }
@@ -1239,7 +1321,244 @@ function switchLanguage() {
       ? tr("正在创建任务…") : tr("正在上传… {percent}%", { percent: state.uploadPercent });
   }
   if ($("#report-dialog").open) renderReportOptions();
+  if (isReviewMode(state.selectedTask)) renderRequirementStage();
   requestAnimationFrame(constrainPanelWidths);
+}
+
+// ------------------------------------------------ requirement preprocessing review
+
+function applyTaskUpdate(latest) {
+  const previous = state.selectedTask.status;
+  Object.assign(state.selectedTask, latest);
+  if (isReviewMode({ status: previous }) !== isReviewMode(latest)) { selectTask(latest.id); return; }
+  renderTaskHeader(); renderTaskMode();
+  if (isReviewMode(latest) && latest.status !== previous) loadRequirementReview();
+}
+
+function renderTaskMode() {
+  const review = isReviewMode(state.selectedTask);
+  $("#task-view").classList.toggle("requirement-mode", review);
+  $("#requirement-stage").classList.toggle("hidden", !review);
+  $("#verification-stage").classList.toggle("hidden", review);
+}
+
+async function loadRequirementReview() {
+  const task = state.selectedTask;
+  if (!isReviewMode(task)) return;
+  const taskId = task.id, status = task.status;
+  try {
+    const review = await api(`/api/tasks/${taskId}/${reviewRoute()}`);
+    if (state.selectedTask?.id !== taskId || state.selectedTask.status !== status) return;
+    state.requirementReview = review;
+    state.requirementCategories = (review.categories || []).map(category => ({ ...category }));
+    state.selectedRequirementCategory = state.requirementCategories[0]?.key || null;
+    state.requirementViewMode = "preview"; state.requirementPreviewRequest += 1;
+    renderRequirementStage();
+  } catch (error) { toast(error.message, "error"); }
+}
+
+function renderRequirementStage() {
+  const task = state.selectedTask; const review = state.requirementReview || {};
+  if (!isReviewMode(task)) return;
+  const domain = isDomainReview();
+  const processing = task.status === (domain ? "domain_preprocessing" : "preprocessing");
+  const ready = task.status === (domain ? "awaiting_domain_confirmation" : "awaiting_confirmation");
+  const failed = !processing && !ready;
+  const requirementStep = $("#requirement-step"), domainStep = $("#domain-step");
+  requirementStep.className = domain ? "completed" : "active"; domainStep.className = domain ? "active" : "";
+  $("small", requirementStep).textContent = domain && !task.has_intent_sources ? tr("未上传，已跳过") : tr("提取并确认设计意图");
+  $("small", domainStep).textContent = !domain && !task.has_domain_sources ? tr("未选择整理，跳过") : tr("分类并人工确认");
+  $("#requirement-stage-label").textContent = tr(domain ? "领域规约整理" : "需求预处理");
+  $("#requirement-new-files-button").textContent = tr(domain ? "＋ 添加或替换 Markdown/TXT" : "＋ 添加或替换 DOCX");
+  $("#requirement-new-files").accept = domain ? ".md,.txt,text/markdown,text/plain" : ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  $("#requirement-new-files-label").textContent = state.newRequirementFiles.length
+    ? tr("已选择 {count} 个文件，重新生成时一并处理", { count: state.newRequirementFiles.length })
+    : tr(domain ? "可选择新的领域规约，重新生成时一并处理" : "可选择新的需求文档，重新生成时一并处理");
+  $("#requirement-review-title").textContent = tr(domain ? "分类确认领域规约" : "分类确认设计意图");
+  $("#requirement-review-note").textContent = tr(domain
+    ? "请重点检查条款依据、数值、单位与待确认事项；不确定的内容不要作为确定规约。"
+    : "请重点检查需求编号、数值、单位、状态转换，以及模型标记为“待确认”的内容。");
+  const nextDomain = !domain && task.has_domain_sources;
+  $("#requirement-confirm").textContent = tr(domain ? "确认领域规约并开始验证" : nextDomain ? "确认设计意图并继续" : "确认设计意图并开始验证");
+  $("#requirement-processing-title").textContent = tr(domain ? "正在生成适合 FM-Agent 的领域规约" : "正在生成适合 FM-Agent 的设计意图");
+  $("#requirement-failure-title").textContent = tr(domain ? "领域规约整理失败" : "需求预处理失败");
+  $("#requirement-processing").classList.toggle("hidden", !processing);
+  $("#requirement-review").classList.toggle("hidden", !ready);
+  $("#requirement-failure").classList.toggle("hidden", !failed);
+  $("#requirement-reupload").classList.toggle("hidden", processing);
+  $("#requirement-state-icon").className = `requirement-state-icon ${processing ? "loading" : ready ? "ready" : "failed"}`;
+  $("#requirement-state-title").textContent = processing ? tr(domain ? "正在整理领域规约" : "正在整理需求文档")
+    : ready ? tr(domain ? "领域规约已生成，等待人工确认" : "设计意图已生成，等待人工确认") : tr(domain ? "领域规约整理失败" : "需求预处理失败");
+  $("#requirement-state-copy").textContent = processing
+    ? tr(domain ? "正在读取 Markdown/TXT，并由大模型分类整理成可追溯的领域条款。" : "正在提取 Word 正文和表格，并由大模型生成设计意图。")
+    : ready ? tr("由{model}整理，确认后才会进入代码验证。", { model: tr(review.model || "当前配置的模型") })
+      : tr("原始材料和源码均已保留，可以修正模型配置后重新生成。");
+  $("#requirement-failure-message").textContent = review.error || task.error || tr("未知错误");
+  const sources = $("#requirement-review-sources"); sources.replaceChildren();
+  (review.documents || []).forEach(info => {
+    const chip = document.createElement("span"); chip.className = "intent-review-source";
+    const kind = document.createElement("b"); kind.textContent = domain ? "MD/TXT" : "DOCX";
+    const detail = info.characters ? tr(" · {characters} 字符 · {chunks} 个分段", { characters: Number(info.characters).toLocaleString(I18n.locale), chunks: info.chunks }) : "";
+    chip.append(kind, document.createTextNode(` ${info.name}${detail}`)); sources.append(chip);
+  });
+  if (ready) renderRequirementCategories();
+  setRequirementBusy(false);
+}
+
+function countRequirementRules(content) {
+  return String(content || "").split("\n")
+    .filter(line => /^(?:[-*+] |\d+[.)] )/.test(line) && !line.includes("识别到明确约束")).length;
+}
+
+function saveCurrentRequirementCategory() {
+  if (state.requirementViewMode !== "edit") return;
+  const category = state.requirementCategories.find(item => item.key === state.selectedRequirementCategory);
+  const content = $("#requirement-category-content").value;
+  if (category && category.content !== content) {
+    category.content = content;
+    // Editing one category can shift rule numbers, so every preview is rebuilt.
+    state.requirementCategories.forEach(item => { item.rendered_html = null; });
+  }
+}
+
+function setRequirementViewMode(mode) {
+  if (state.requirementViewMode === mode) return;
+  saveCurrentRequirementCategory();
+  state.requirementViewMode = mode;
+  renderRequirementCategories();
+  if (mode === "edit") $("#requirement-category-content").focus();
+}
+
+function showRequirementPreview(html) {
+  const preview = $("#requirement-category-preview");
+  if (!html) { preview.textContent = tr("本类别暂无内容"); return; }
+  // HTML is rendered server-side with raw Markdown HTML disabled.
+  preview.innerHTML = html;
+  preview.querySelectorAll("a[href]").forEach(link => {
+    if (/^https?:/i.test(link.getAttribute("href"))) { link.target = "_blank"; link.rel = "noopener noreferrer"; }
+  });
+}
+
+async function loadRequirementCategoryPreview(category, requestId) {
+  const taskId = state.selectedTask?.id; const categories = state.requirementCategories;
+  const snapshot = categories.map(item => item.content);
+  $("#requirement-category-preview").textContent = tr("正在生成预览…");
+  try {
+    const result = await api(`/api/tasks/${taskId}/${reviewRoute()}/preview`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markdown: composeRequirementMarkdown() }),
+    });
+    if (requestId !== state.requirementPreviewRequest || state.selectedTask?.id !== taskId
+        || state.requirementCategories !== categories || categories.some((item, index) => item.content !== snapshot[index])) return;
+    const updated = new Map(result.categories.map(item => [item.key, item]));
+    categories.forEach(item => {
+      const next = updated.get(item.key);
+      if (next) { item.content = next.content; item.rendered_html = next.rendered_html; }
+    });
+    renderRequirementCategories();
+  } catch (error) {
+    if (requestId === state.requirementPreviewRequest && state.requirementViewMode === "preview")
+      $("#requirement-category-preview").textContent = tr("预览失败：{message}。可切换到编辑查看原文。", { message: error.message });
+  }
+}
+
+function renderRequirementCategories() {
+  const requestId = ++state.requirementPreviewRequest;
+  const list = $("#requirement-category-list"); list.replaceChildren();
+  state.requirementCategories.forEach(category => {
+    const button = document.createElement("button"); button.type = "button";
+    button.className = `requirement-category-item ${category.key === state.selectedRequirementCategory ? "active" : ""} ${category.key === "questions" ? "questions" : ""}`;
+    const title = document.createElement("span"); title.textContent = tr(category.title);
+    const count = document.createElement("b"); count.textContent = countRequirementRules(category.content);
+    button.append(title, count);
+    button.addEventListener("click", () => {
+      saveCurrentRequirementCategory(); state.selectedRequirementCategory = category.key; renderRequirementCategories();
+    });
+    list.append(button);
+  });
+  const current = state.requirementCategories.find(item => item.key === state.selectedRequirementCategory);
+  if (!current) return;
+  $("#requirement-category-title").textContent = tr(current.title);
+  $("#requirement-category-description").textContent = tr(current.description || "");
+  $("#requirement-category-count").textContent = tr("{count} 条", { count: countRequirementRules(current.content) });
+  $("#requirement-category-content").value = current.content || "";
+  const previewMode = state.requirementViewMode === "preview";
+  $("#requirement-category-preview").classList.toggle("hidden", !previewMode);
+  $("#requirement-category-content").classList.toggle("hidden", previewMode);
+  $("#requirement-view-preview").setAttribute("aria-pressed", String(previewMode));
+  $("#requirement-view-edit").setAttribute("aria-pressed", String(!previewMode));
+  if (previewMode) {
+    if (current.rendered_html == null) loadRequirementCategoryPreview(current, requestId);
+    else showRequirementPreview(current.rendered_html);
+  }
+}
+
+function onRequirementCategoryInput() {
+  saveCurrentRequirementCategory();
+  const current = state.requirementCategories.find(item => item.key === state.selectedRequirementCategory);
+  if (!current) return;
+  const count = countRequirementRules(current.content);
+  $("#requirement-category-count").textContent = tr("{count} 条", { count });
+  const badge = $(".requirement-category-item.active b", $("#requirement-category-list"));
+  if (badge) badge.textContent = count;
+}
+
+function composeRequirementMarkdown() {
+  saveCurrentRequirementCategory();
+  // Category headings stay in Chinese: the server parses them to assign rule IDs.
+  const lines = isDomainReview() ? ["# 领域规约（经人工确认）"] : ["# 设计意图（由需求文档整理）"];
+  state.requirementCategories.forEach(category => {
+    lines.push("", `## ${category.title}`, "", String(category.content || "").trim() || "- 未识别到明确约束。");
+  });
+  return `${lines.join("\n").trim()}\n`;
+}
+
+function setRequirementBusy(busy, message = "") {
+  ["#requirement-confirm", "#requirement-regenerate", "#requirement-retry", "#requirement-new-files-button"]
+    .forEach(selector => { const node = $(selector); node.disabled = busy; node.classList.toggle("disabled", busy); });
+  const label = $("#requirement-action-state"); label.textContent = message; label.classList.toggle("loading", busy);
+}
+
+async function confirmRequirements() {
+  const task = state.selectedTask; if (!task) return;
+  const domain = isDomainReview();
+  setRequirementBusy(true, tr("正在保存确认结果…"));
+  try {
+    const updated = await api(`/api/tasks/${task.id}/${reviewRoute()}/confirm`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markdown: composeRequirementMarkdown() }),
+    });
+    toast(tr(updated.status === "queued" ? "已确认，任务进入验证队列" : domain ? "已确认领域规约" : "已确认设计意图，正在整理领域规约"));
+    if (state.selectedTask?.id === task.id) applyTaskUpdate(updated);
+  } catch (error) { setRequirementBusy(false); toast(error.message, "error"); }
+}
+
+async function regenerateRequirements() {
+  const task = state.selectedTask; if (!task) return;
+  if (isReviewMode(task) && task.status.startsWith("awaiting") && !confirm(tr("重新生成会覆盖当前未确认的修改，是否继续？"))) return;
+  const files = state.newRequirementFiles;
+  setRequirementBusy(true, tr("正在提交…"));
+  try {
+    let options = { method: "POST" };
+    if (files.length) {
+      const form = new FormData(); files.forEach(file => form.append("files", file, file.name));
+      options = { method: "POST", body: form };
+    }
+    const updated = await api(`/api/tasks/${task.id}/${reviewRoute()}/regenerate`, options);
+    state.newRequirementFiles = []; $("#requirement-new-files").value = "";
+    toast(tr("已重新提交整理"));
+    if (state.selectedTask?.id === task.id) applyTaskUpdate(updated);
+  } catch (error) { setRequirementBusy(false); toast(error.message, "error"); }
+}
+
+async function reviseIntent() {
+  const task = state.selectedTask; if (!task) return;
+  if (!confirm(tr("将基于当前设计意图创建一个新任务，确认修改后重新验证；原任务保留。是否继续？"))) return;
+  try {
+    const created = await api(`/api/tasks/${task.id}/revise`, { method: "POST" });
+    await loadTasks(); await selectTask(created.id);
+    toast(tr("已创建调整设计意图的新任务"));
+  } catch (error) { toast(error.message, "error"); }
 }
 
 boot();

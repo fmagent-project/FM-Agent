@@ -81,10 +81,11 @@ def generate(root: Path, task: dict, issues: list[dict]) -> None:
                 "",
                 *(
                     ["### 违反的规约与证据", ""] +
-                    ([f"- 【{item['rule_id']}】{item['content']}（{item['kind']}）\n  - 证据：{item['evidence_quote']}\n  - 解释：{item['reason']}"
-                      for item in issue.get("violated_specs") or []]
-                     or ["现有证据不足以可靠定位违反的具体条款。"])
-                    + [""] if task.get("trace_enabled") else []
+                    ([f"- 【{item['rule_id']}】{_md_line(item['content'])}（{_kind(item)} · `{_md(_rule_location(item))}`）\n"
+                      f"  - 证据：{_md_line(item['evidence_quote'])}\n  - 解释：{_md_line(item['reason'])}"
+                      for item in issue["violated_specs"]]
+                     or [_trace_empty(issue)])
+                    + [""] if issue.get("violated_specs") is not None else []
                 ),
                 "<details><summary>查看解读前的原始验证报告</summary>",
                 "",
@@ -111,6 +112,28 @@ def _md(value: str) -> str:
     return str(value).replace("|", "\\|").replace("`", "\\`")
 
 
+KIND_NAMES = {"intent": "设计意图", "domain": "领域规约", "code": "函数规约"}
+
+
+def _kind(rule: dict) -> str:
+    return KIND_NAMES.get(rule.get("kind"), "规约") + (f" · {rule['category']}" if rule.get("category") else "")
+
+
+def _rule_location(rule: dict) -> str:
+    line = rule.get("source_line")
+    return f"{rule.get('source_file', '')}:{line}" if line else str(rule.get("source_file", ""))
+
+
+def _md_line(value: str) -> str:
+    return " ".join(str(value).split())
+
+
+def _trace_empty(issue: dict) -> str:
+    if not issue.get("trace_candidates"):
+        return "没有可追溯的规约条款。"
+    return "现有证据不足以可靠定位违反的具体条款，请人工核对原始报告。"
+
+
 def _location(issue: dict) -> str:
     start = issue.get("start_line")
     end = issue.get("end_line")
@@ -129,13 +152,13 @@ def _html_report(task: dict, issues: list[dict]) -> str:
     for index, issue in enumerate(issues, 1):
         severity = issue.get("severity") or "待评估"
         raw = html.escape(json.dumps(issue.get("raw") or {}, ensure_ascii=False, indent=2))
-        trace_items = issue.get("violated_specs") or []
         trace = "".join(
             f"<li><strong>【{html.escape(item['rule_id'])}】</strong> {html.escape(item['content'])}"
+            f"<br><small>{html.escape(_kind(item))} · <code>{html.escape(_rule_location(item))}</code></small>"
             f"<br><small>证据：{html.escape(item['evidence_quote'])}；{html.escape(item['reason'])}</small></li>"
-            for item in trace_items
-        ) or "<li>现有证据不足以可靠定位违反的具体条款。</li>"
-        trace_section = f"<h3>违反的规约与证据</h3><ul>{trace}</ul>" if task.get("trace_enabled") else ""
+            for item in issue.get("violated_specs") or []
+        ) or f"<li>{html.escape(_trace_empty(issue))}</li>"
+        trace_section = f"<h3>违反的规约与证据</h3><ul>{trace}</ul>" if issue.get("violated_specs") is not None else ""
         cards.append(
             f"""<article class="issue"><div class="issue-head"><span class="num">{index}</span>
             <div><h2>{html.escape(issue['function_name'])}</h2><code>{html.escape(issue['source_file'])}:{issue.get('start_line') or '?'}</code></div>

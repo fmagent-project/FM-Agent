@@ -562,3 +562,6 @@ html[lang="en"] .severity { padding-inline: 5px; }
 html[lang="en"] .issue-overview-stat span { max-width: 100%; }
 html[lang="en"] .phase-copy { min-width: 0; }
 html[lang="en"] .phase-copy strong { overflow-wrap: anywhere; }
+.organize-domain { display: flex; align-items: center; gap: 7px; margin: 10px 2px 0; color: var(--muted); font-size: 12px; cursor: pointer; }
+.organize-domain input { margin: 0; }
+.button.disabled { opacity: .48; pointer-events: none; }

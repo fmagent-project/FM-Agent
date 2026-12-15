@@ -16,6 +16,7 @@ from .config import Settings
 from .database import Database, TERMINAL, now
 from .reports import generate
 from .service import ServiceError, contained_file, decode_text
+from . import spec_trace
 
 
 STAGES = {1: "生成验证阶段计划", 2: "生成领域上下文", 3: "提取源码函数", 4: "收集待验证文件", 5: "生成调用层次", 6: "生成规约并验证"}
@@ -357,8 +358,15 @@ class TaskManager:
             request = {"finding": {"file": issue["source_file"], "function": issue["function_name"],
                                     "evidence": issue["raw"], "validation": issue.get("validation", {}), "source": source},
                        "language": language, "trace_dir": str(directory / "trace"), "output": str(output)}
+            rules: list[dict] = []
             if language == "en":
                 request["finding"]["chinese_interpretation"] = issue.get("chinese")
+            else:
+                rules = spec_trace.candidates(root, issue, decode_text)
+                if rules:
+                    request["finding"]["spec_candidates"] = spec_trace.prompt_candidates(rules)
+                    offered = {item["id"] for item in request["finding"]["spec_candidates"]}
+                    rules = [rule for rule in rules if rule["rule_id"] in offered]
             with self.lock:
                 if cancelled():
                     raise RuntimeError("任务已停止")
@@ -370,6 +378,10 @@ class TaskManager:
             translation = read_json(output)
             if process.returncode or not isinstance(translation, dict):
                 raise ValueError("模型调用失败，原始验证证据已保留。")
+            if language == "zh":
+                corpus = spec_trace.evidence_corpus(issue["raw"], issue.get("validation", {}), source)
+                translation["violated_specs"] = spec_trace.verify(translation.get("violated_specs"), rules, corpus)
+                translation["trace_candidates"] = len(rules)
             with self.lock:
                 if language == "en" and self.database.issue(issue_id)[1].get("chinese") != issue.get("chinese"):
                     refresh_english = True
@@ -421,6 +433,12 @@ class TaskManager:
                              "counterexample": "演示模式未执行代码，无法给出真实反例。", "suggestion": "使用真实验证模式获取工程结论。",
                              "severity": "中", "confidence": 86},
                  "english": DEMO_ENGLISH, "english_status": "ready"}
+        rules = spec_trace.candidates(root, issue, decode_text)
+        issue["chinese"].update(trace_candidates=len(rules), violated_specs=[
+            {**rule, "evidence_quote": "演示边界条件", "reason": "演示：展示问题与规约条款的追溯，不代表真实违反。"}
+            for rule in rules[:1]])
+        issue["english"] = {**DEMO_ENGLISH, "spec_reasons": {
+            rule["rule_id"]: "Demo: shows how a finding traces to a clause; not a real violation." for rule in rules[:1]}}
         self.database.save_issue(task_id, issue)
         self.database.update(task_id, verified=1, specs=1, source_file=files[0], function_name="演示函数")
         return 0

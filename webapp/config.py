@@ -16,6 +16,9 @@ class Settings:
     max_upload_bytes: int = 10 * 1024 * 1024
     max_material_files: int = 20
     max_material_bytes: int = 5 * 1024 * 1024
+    max_requirement_files: int = 10
+    max_requirement_bytes: int = 20 * 1024 * 1024
+    preprocess_timeout: int = 600
     demo: bool = False
     translate: bool = True
     translation_timeout: int = 120

@@ -73,6 +73,7 @@
             </div>
           </section>
           <div class="task-actions">
+            <button id="adjust-intent-button" class="button hidden" type="button" data-i18n="调整设计意图">调整设计意图</button>
             <button id="report-button" class="button" type="button" data-i18n="查看报告">查看报告</button>
             <button id="resume-button" class="button hidden" type="button" data-i18n="继续验证">继续验证</button>
             <button id="rerun-button" class="button hidden" type="button" data-i18n="重新验证">重新验证</button>
@@ -81,6 +82,41 @@
             <div id="more-menu" class="more-menu hidden"><button id="delete-button" type="button" data-i18n="删除任务与全部数据">删除任务与全部数据</button></div>
           </div>
         </div>
+
+        <section id="requirement-stage" class="requirement-stage hidden">
+          <ol class="task-stage-steps" aria-label="任务阶段" data-i18n-aria-label="任务阶段">
+            <li id="requirement-step"><span>1</span><div><strong data-i18n="需求预处理">需求预处理</strong><small></small></div></li>
+            <li id="domain-step"><span>2</span><div><strong data-i18n="领域规约整理">领域规约整理</strong><small></small></div></li>
+            <li id="verification-step"><span>3</span><div><strong data-i18n="代码验证">代码验证</strong><small data-i18n="确认后自动开始">确认后自动开始</small></div></li>
+          </ol>
+          <div class="requirement-workbench">
+            <div class="requirement-workbench-head">
+              <div id="requirement-state-icon" class="requirement-state-icon loading"><span></span></div>
+              <div><span id="requirement-stage-label"></span><h2 id="requirement-state-title"></h2><p id="requirement-state-copy"></p></div>
+            </div>
+            <div id="requirement-review-sources" class="intent-review-sources"></div>
+            <div id="requirement-reupload" class="requirement-reupload hidden">
+              <label id="requirement-new-files-button" class="button" for="requirement-new-files"></label>
+              <input id="requirement-new-files" type="file" multiple hidden>
+              <span id="requirement-new-files-label"></span>
+            </div>
+            <div id="requirement-processing" class="requirement-processing"><div class="processing-orbit"><i></i><i></i><i></i></div><strong id="requirement-processing-title"></strong><p data-i18n="长文档会被自动分段整理和合并，可以离开页面，稍后返回本任务查看结果。">长文档会被自动分段整理和合并，可以离开页面，稍后返回本任务查看结果。</p></div>
+            <div id="requirement-failure" class="requirement-failure hidden"><strong id="requirement-failure-title"></strong><p id="requirement-failure-message"></p><button id="requirement-retry" class="button" type="button" data-i18n="重新生成">重新生成</button></div>
+            <div id="requirement-review" class="requirement-review hidden">
+              <div class="requirement-review-heading"><div><strong id="requirement-review-title"></strong><span data-i18n="选择左侧类别逐项检查，需要调整时切换到编辑">选择左侧类别逐项检查，需要调整时切换到编辑</span></div><span class="editable-badge" data-i18n="预览 / 编辑">预览 / 编辑</span></div>
+              <div class="requirement-category-layout">
+                <nav id="requirement-category-list" class="requirement-category-list" aria-label="规约分类" data-i18n-aria-label="规约分类"></nav>
+                <section class="requirement-category-editor">
+                  <header><div><h3 id="requirement-category-title"></h3><p id="requirement-category-description"></p></div><div class="requirement-category-tools"><span id="requirement-category-count"></span><div class="requirement-view-switch" role="group"><button id="requirement-view-preview" type="button" aria-pressed="true" data-i18n="预览">预览</button><button id="requirement-view-edit" type="button" aria-pressed="false" data-i18n="编辑 Markdown">编辑 Markdown</button></div></div></header>
+                  <div id="requirement-category-preview" class="requirement-category-preview markdown-preview" role="document" tabindex="0"></div>
+                  <textarea id="requirement-category-content" class="hidden" spellcheck="false" aria-label="当前分类的 Markdown" data-i18n-aria-label="当前分类的 Markdown"></textarea>
+                </section>
+              </div>
+              <p id="requirement-review-note" class="intent-review-note"></p>
+              <div class="requirement-review-actions"><span id="requirement-action-state"></span><button id="requirement-regenerate" class="button" type="button" data-i18n="重新生成">重新生成</button><button id="requirement-confirm" class="button primary" type="button"></button></div>
+            </div>
+          </div>
+        </section>
 
         <div id="verification-stage">
           <div id="demo-banner" class="banner demo hidden" data-i18n="当前服务运行在界面演示模式，任务不会调用真实验证工具。">当前服务运行在界面演示模式，任务不会调用真实验证工具。</div>
@@ -186,8 +222,9 @@
           <div class="section-label"><span>2</span><div><strong data-i18n="验证材料">验证材料</strong><small data-i18n="可上传领域规约和设计意图，作为本次验证的参考依据">可上传领域规约和设计意图，作为本次验证的参考依据</small></div></div>
           <div class="material-grid">
             <label class="material-drop"><input id="domain-input" type="file" accept=".md,.txt,text/markdown,text/plain" multiple hidden><span class="material-icon" data-i18n="规">规</span><span><strong data-i18n="领域规约">领域规约</strong><small data-i18n="上传 Markdown / TXT，可多选">上传 Markdown / TXT，可多选</small></span><b data-i18n="＋ 添加">＋ 添加</b></label>
-            <label class="material-drop"><input id="intent-input" type="file" accept=".md,.txt,text/markdown,text/plain" multiple hidden><span class="material-icon intent" data-i18n="意">意</span><span><strong data-i18n="设计意图">设计意图</strong><small data-i18n="上传 Markdown / TXT，可多选">上传 Markdown / TXT，可多选</small></span><b data-i18n="＋ 添加">＋ 添加</b></label>
+            <label class="material-drop"><input id="intent-input" type="file" accept=".md,.txt,.docx,text/markdown,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden><span class="material-icon intent" data-i18n="意">意</span><span><strong data-i18n="设计意图">设计意图</strong><small data-i18n="Markdown / TXT 直接使用；DOCX 需求文档先整理再确认">Markdown / TXT 直接使用；DOCX 需求文档先整理再确认</small></span><b data-i18n="＋ 添加">＋ 添加</b></label>
           </div>
+          <label class="organize-domain"><input id="organize-domain" type="checkbox"> <span data-i18n="由大模型分类整理领域规约，人工确认后再开始验证">由大模型分类整理领域规约，人工确认后再开始验证</span></label>
           <div id="material-files" class="material-files"></div>
         </section>
       </div>

@@ -82,7 +82,8 @@ def scan(project: Path) -> tuple[dict, list[dict]]:
         fingerprint = hashlib.sha256(identity.encode()).hexdigest()
         issues[fingerprint] = {
             "fingerprint": fingerprint, "source_file": source,
-            "function_name": Path(function).stem, "start_line": start, "end_line": end,
+            "function_name": Path(function).stem, "extracted_function": _extracted_suffix(function),
+            "start_line": start, "end_line": end,
             "raw": gap, "confirmation_status": validation.get("confirmation_status", "pending"),
             "validation": validation,
         }
