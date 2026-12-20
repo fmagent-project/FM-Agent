@@ -1714,10 +1714,8 @@ def _resolve_callee_fqns(caller_fqn, callee_names, callees_map, edge_aliases_map
     Map callee names reported by the CLI backend (the .info.json entries whose
     expected spec changed) back to the FQNs of caller_fqn's callees.
 
-    A callee is identified in .info.json by its name; this matches that name against
-    the final component (stem) of each of caller_fqn's callee FQNs, case-insensitively, and
-    returns every matching callee FQN (a name shared by callees in several files resolves to
-    all of them).
+    Match qualified names against each callee FQN and its aliases on this edge.
+    A bare name still selects every callee with that final component, ignoring case.
     """
     wanted = {n.strip() for n in callee_names if n and n.strip()}
     wanted_lower = {n.lower() for n in wanted}
@@ -1728,7 +1726,16 @@ def _resolve_callee_fqns(caller_fqn, callee_names, callees_map, edge_aliases_map
         if edge_aliases_map:
             aliases.update(edge_aliases_map.get(callee_fqn, {}).get(caller_fqn, ()))
         alias_lower = {alias.lower() for alias in aliases}
-        if stem in wanted or stem.lower() in wanted_lower or aliases & wanted or alias_lower & wanted_lower:
+        if (
+            stem.lower() in wanted_lower
+            or alias_lower & wanted_lower
+            or any(_info_name_matches_fqn(name, callee_fqn) for name in wanted)
+            or any(
+                _info_name_matches_alias(name, alias)
+                for name in wanted
+                for alias in aliases
+            )
+        ):
             resolved.add(callee_fqn)
     return resolved
 
