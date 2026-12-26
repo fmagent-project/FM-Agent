@@ -256,13 +256,16 @@ _LANGUAGE_EXPERTISE = {
 }
 
 
-def _check_post_implies_spec(block, post_condition, spec_post_condition, knowledge, language,
-                             trace_dir=None, trace_meta=None):
-    info_str = f"\nAdditional context:\n{knowledge}" if knowledge else ""
-    lang_expertise = _LANGUAGE_EXPERTISE.get(language.lower(), f"You are an expert in logic, formal verification, and {language} programming. ")
-    messages = [
-        {"role": "system", "content": (
-            lang_expertise +
+def _spec_check_instructions(is_last_block):
+    """Return the (system, user) instructions that set the scope of a spec check.
+
+    The last block's post-condition describes the whole function, so it must
+    cover every case of the specification. An earlier block's post-condition
+    also describes paths that fall through into later blocks; those paths are
+    unfinished, so only the paths that leave the function can be judged.
+    """
+    if is_last_block:
+        return (
             "Given a code block, its post-condition A (what the code actually does), and a specification post-condition B (what the code should do), "
             "determine whether there exists a concrete valid input where the code's behavior (A) violates the specification (B). "
             "Focus on finding CONCRETE COUNTEREXAMPLES: specific input values where the code produces an output that does not satisfy the specification. "
@@ -271,7 +274,42 @@ def _check_post_implies_spec(block, post_condition, spec_post_condition, knowled
             "Enumerate all required cases from the specification and the relevant language standard, and check each one against what the code handles.\n"
             "  2. The code accepts inputs that the specification says should be rejected.\n"
             "  3. The code produces a wrong output value for a valid input.\n"
-            "For each potential violation, construct a specific input, trace what the code does (A), and check if the specification (B) is satisfied.\n"
+            "For each potential violation, construct a specific input, trace what the code does (A), and check if the specification (B) is satisfied.\n",
+            "Is there a concrete valid input where the code's behavior violates the specification? "
+            "Enumerate all cases required by condition B and check if condition A covers each one. "
+            "Provide a specific counterexample if any case is missing. Return only the JSON object.",
+        )
+    return (
+        "You are given an INTERMEDIATE code block of a longer function: more code of the same function follows it and is not shown. "
+        "You are also given its post-condition A (what the code actually does up to the end of this block) "
+        "and the specification post-condition B of the WHOLE function (what the function should do). "
+        "Each execution path through the block is one of two kinds:\n"
+        "  - Exit path: leaves the function inside this block (early return, thrown exception, panic, process exit). Its outcome is final.\n"
+        "  - Fall-through path: reaches the end of this block and continues in the following code. Its outcome is not yet known.\n"
+        "Determine whether there exists a concrete valid input that takes an EXIT PATH in this block and whose final outcome violates B. "
+        "Check these common violation patterns on exit paths only:\n"
+        "  1. The code exits early on an input that the specification says should be handled differently (for example, a valid input is rejected).\n"
+        "  2. The code exits early reporting success for an input that the specification says should be rejected.\n"
+        "  3. The code exits with a wrong output value or with wrong side effects.\n"
+        "For each exit path, construct a specific input that takes it, trace what the code does (A), and check if the specification (B) is satisfied.\n"
+        "Never report a violation for a fall-through path. A case, check, or effect required by B that this block does not implement "
+        "is NOT a violation, because the following code may implement it. "
+        "If every exit path satisfies B, or the block has no exit path, the verdict is MATCH.\n",
+        "Is there a concrete valid input that leaves the function inside this block with an outcome that violates the specification? "
+        "Check each exit path against condition B, and ignore paths that continue past the end of the block. "
+        "Provide a specific counterexample if an exit path violates condition B. Return only the JSON object.",
+    )
+
+
+def _check_post_implies_spec(block, post_condition, spec_post_condition, knowledge, language,
+                             trace_dir=None, trace_meta=None, is_last_block=True):
+    system_instructions, user_instructions = _spec_check_instructions(is_last_block)
+    info_str = f"\nAdditional context:\n{knowledge}" if knowledge else ""
+    lang_expertise = _LANGUAGE_EXPERTISE.get(language.lower(), f"You are an expert in logic, formal verification, and {language} programming. ")
+    messages = [
+        {"role": "system", "content": (
+            lang_expertise +
+            system_instructions +
             "Return only a valid JSON object. Do not include markdown, tags, or prose. "
             "Use exactly this schema: "
             "{\"verdict\": \"MATCH|MISMATCH\", \"counterexample\": string|null, "
@@ -286,9 +324,7 @@ def _check_post_implies_spec(block, post_condition, spec_post_condition, knowled
             f"Condition A (what the code actually does):\n{post_condition}\n\n"
             f"Condition B (what the specification requires):\n{spec_post_condition}\n"
             f"{info_str}\n"
-            "Is there a concrete valid input where the code's behavior violates the specification? "
-            "Enumerate all cases required by condition B and check if condition A covers each one. "
-            "Provide a specific counterexample if any case is missing. Return only the JSON object."
+            f"{user_instructions}"
         )}
     ]
     trace_meta = trace_meta or {}
