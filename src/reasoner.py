@@ -265,7 +265,9 @@ def reasoner(func, spec, info, language, trace_context=None, all_bugs=False):
             return error
 
         # Check against spec post-condition if block has terminating statements
-        # or if this is the last block (implicit return at end of function)
+        # or if this is the last block (implicit return at end of function).
+        # On an earlier block only the paths that exit inside it are judged:
+        # the rest of the function is still to come.
         is_last_block = (i == len(blocks) - 1)
         if _has_terminating_statement(block, language) or is_last_block:
             if all_bugs:
@@ -278,6 +280,7 @@ def reasoner(func, spec, info, language, trace_context=None, all_bugs=False):
                         language,
                         trace_dir=trace_dir,
                         trace_meta=trace_meta,
+                        is_last_block=is_last_block,
                     )
                 except Exception as exc:
                     return {
@@ -298,6 +301,7 @@ def reasoner(func, spec, info, language, trace_context=None, all_bugs=False):
                     language,
                     trace_dir=trace_dir,
                     trace_meta=trace_meta,
+                    is_last_block=is_last_block,
                 )
             if not passed:
                 if all_bugs:
