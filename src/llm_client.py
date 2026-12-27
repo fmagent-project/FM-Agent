@@ -9,6 +9,7 @@ from pathlib import Path
 from config import *
 from .cli_backend import build_agent_command, is_cli_backend_enabled, run_agent_for_messages
 from openai import OpenAI, RateLimitError, BadRequestError
+from .llm_providers import provider_headers
 from .trace_writer import (
     new_event_id,
     record_llm_exchange,
@@ -17,7 +18,11 @@ from .trace_writer import (
 
 _openrouter_client = (
     None if is_cli_backend_enabled()
-    else OpenAI(api_key=LLM_API_KEY, base_url=LLM_API_BASE_URL)
+    else OpenAI(
+        api_key=LLM_API_KEY,
+        base_url=LLM_API_BASE_URL,
+        default_headers=provider_headers(LLM_API_BASE_URL),
+    )
 )
 _llm_provider_client = _openrouter_client
 
@@ -132,6 +137,7 @@ def _anthropic_create(model, messages):
             "Authorization": f"Bearer {LLM_API_KEY}",
             "Content-Type": "application/json",
             "anthropic-version": "2023-06-01",
+            **provider_headers(LLM_API_BASE_URL),
         },
         method="POST",
     )
