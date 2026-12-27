@@ -221,6 +221,27 @@ Model ids use the `vendor/model` form, for example `openai/gpt-4o-mini`. For
 EU data residency use `https://router.eu.requesty.ai/v1` as the base URL. See
 <https://docs.requesty.ai> for the model list.
 
+### Example: TrustedRouter
+
+[TrustedRouter](https://trustedrouter.com/docs?utm_source=fm-agent) also serves
+both the OpenAI-compatible API and `/v1/messages`, so the OpenCode path and the
+direct reasoner both work against it. Create a key at
+<https://trustedrouter.com/console/api-keys?utm_source=fm-agent> and enter these
+values in the wizard, or, if `LLM_API_KEY` in `.env` already holds the
+TrustedRouter key, run:
+
+```bash
+uv run python src/configure_llm.py set \
+  --name "anthropic/claude-sonnet-4.6" \
+  --provider trustedrouter \
+  --base-url "https://api.trustedrouter.com/v1" \
+  --api-style openai
+```
+
+Any text model id from the [public model list](https://api.trustedrouter.com/v1/models)
+works as `--name`, for example `deepseek/deepseek-v4-flash` or
+`google/gemini-3.8-flash`.
+
 ## Third-party LLM services and cache routing
 
 If you use a third-party LLM service or relay, you may need a stable user id in
