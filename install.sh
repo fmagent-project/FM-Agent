@@ -223,6 +223,24 @@ if [ ! "$codegraph_bin" -ef "$codegraph_bin_dir/codegraph" ]; then
     mkdir -p "$codegraph_bin_dir" && ln -sf "$codegraph_bin" "$codegraph_bin_dir/codegraph"
 fi
 
+# ---------- Jelly (JS/TS call graph) ----------
+# Jelly is the preferred JS/TS call resolver. Without Node/npm (or if the pin
+# cannot be installed), the runtime keeps using codegraph call edges.
+if command -v node &>/dev/null && command -v npm &>/dev/null; then
+    if [ "$(jelly --version 2>/dev/null || true)" != "0.13.0" ]; then
+        echo "[..] installing Jelly 0.13.0 for JS/TS call edges"
+        npm install --global @cs-au-dk/jelly@0.13.0 \
+          || echo "[!!] Jelly installation failed; JS/TS call edges will use codegraph."
+    fi
+    if [ "$(jelly --version 2>/dev/null || true)" = "0.13.0" ]; then
+        echo "[ok] jelly 0.13.0 found"
+    else
+        echo "[!!] Jelly 0.13.0 is not available; JS/TS call edges will use codegraph."
+    fi
+else
+    echo "[!!] Node.js/npm not found; Jelly JS/TS call edges disabled (using codegraph)."
+fi
+
 version_ge() {
     python3 -c '
 import re, sys
