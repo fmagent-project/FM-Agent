@@ -221,6 +221,28 @@ Model ids use the `vendor/model` form, for example `openai/gpt-4o-mini`. For
 EU data residency use `https://router.eu.requesty.ai/v1` as the base URL. See
 <https://docs.requesty.ai> for the model list.
 
+### Example: Infron
+
+[Infron](https://infron.ai/docs/frameworks-and-integrations/openai-sdk) expects
+a vendor-qualified model ID. Enter `openai/gpt-4o-mini` in the wizard's model
+field and `infron` as the provider ID. FM-Agent adds the provider prefix when it
+calls OpenCode (`infron/openai/gpt-4o-mini`). The direct reasoner sends only
+`openai/gpt-4o-mini` to the gateway.
+
+If `LLM_API_KEY` already holds your Infron key, you can apply the same settings
+with the command below. When switching from another service, use the interactive
+wizard above to replace its key first. The `set` command leaves credentials
+and environment overrides in place.
+
+```bash
+uv run python src/configure_llm.py set \
+  --backend opencode \
+  --provider infron \
+  --base-url "https://llm.onerouter.pro/v1" \
+  --api-style openai \
+  --name "openai/gpt-4o-mini"
+```
+
 ## Third-party LLM services and cache routing
 
 If you use a third-party LLM service or relay, you may need a stable user id in
