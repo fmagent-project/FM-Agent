@@ -256,6 +256,36 @@ uv run python src/configure_llm.py set \
 
 FM-Agent's requests to TrustedRouter carry an `X-Title: FM-Agent` header.
 
+### Example: AI API (aiapi.network)
+
+[AI API](https://aiapi.network) is an OpenAI compatible API for models from many
+labs. Create a key at <https://aiapi.network/keys>, then run the interactive
+wizard with these values. It also asks for the key, so a key of another provider
+in `.env` is replaced:
+
+| Prompt | Value |
+|---|---|
+| Model backend | OpenCode |
+| Provider ID | `aiapi-network` |
+| Provider name | `AI API (aiapi.network)` |
+| API protocol | OpenAI-compatible |
+| API base URL | `https://api.aiapi.network/v1` |
+| Model ID | `gpt-6.1-terra` |
+
+If `LLM_API_KEY` in `.env` already holds the AI API key, this is enough:
+
+```bash
+uv run python src/configure_llm.py set \
+  --name "gpt-6.1-terra" \
+  --provider aiapi-network \
+  --base-url "https://api.aiapi.network/v1" \
+  --backend opencode \
+  --api-style openai
+```
+
+Model ids have no vendor prefix, for example `deepseek-v4.1-flash`. See
+<https://aiapi.network/models> for the list.
+
 ## Third-party LLM services and cache routing
 
 If you use a third-party LLM service or relay, you may need a stable user id in
