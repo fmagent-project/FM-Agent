@@ -12,6 +12,7 @@ from unittest import mock
 from src import configure_llm, llm_client, llm_providers, opencode_trace
 
 TRUSTEDROUTER = "https://api.trustedrouter.com/v1"
+MARTLLM = "https://api.martllm.com/v1"
 OPENROUTER = "https://openrouter.ai/api/v1"
 
 
@@ -61,6 +62,10 @@ class ProviderHeadersTest(unittest.TestCase):
         for url in (OPENROUTER, "https://api.trustedrouter.com.example.net/v1", ""):
             self.assertEqual(llm_providers.provider_headers(url), {})
 
+    def test_martllm_gets_the_app_title(self):
+        self.assertEqual(llm_providers.provider_headers(MARTLLM), {"X-Title": "FM-Agent"})
+        self.assertEqual(llm_providers.provider_headers("https://api.martllm.com.example.net/v1"), {})
+
     def test_opencode_block_carries_it(self):
         for url, expected in ((TRUSTEDROUTER, {"X-Title": "FM-Agent"}), (OPENROUTER, None)):
             llm = opencode_trace.settings.llm.model_copy(
@@ -99,6 +104,17 @@ class WizardTest(unittest.TestCase):
                 (config.provider_name, config.api_style, config.base_url, config.model_id),
                 ("TrustedRouter", style, TRUSTEDROUTER, "deepseek/deepseek-v4-flash"),
             )
+
+    def test_martllm_fills_in_its_name_and_base_url(self):
+        config, _ = self.run_prompts(["martllm", "", "1", "", "deepseek/deepseek-v4-flash", ""])
+        self.assertEqual(
+            (config.provider_name, config.api_style, config.base_url, config.model_id),
+            ("MartLLM", "openai", MARTLLM, "deepseek/deepseek-v4-flash"),
+        )
+
+    def test_martllm_has_no_anthropic_base_url(self):
+        config, _ = self.run_prompts(["martllm", "", "2", "", "a/model", ""])
+        self.assertEqual(config.base_url, "https://api.anthropic.com/v1")
 
     def test_other_defaults_are_unchanged(self):
         for provider, protocol, base_url in (
@@ -150,6 +166,9 @@ class ModelsCommandTest(unittest.TestCase):
             self.run_models("B/", "--provider", "trustedrouter"),
             (0, "b/y\n", f"{TRUSTEDROUTER}/models"),
         )
+
+    def test_lists_martllm(self):
+        self.assertEqual(self.run_models("--provider", "martllm"), (0, "a/x\nb/y\n", f"{MARTLLM}/models"))
 
     def test_no_match_is_an_error(self):
         with self.assertRaisesRegex(configure_llm.ConfigWizardError, "No model of .* matches 'nope'"):

@@ -37,6 +37,11 @@ KNOWN_PROVIDERS = {
         },
         headers={"X-Title": "FM-Agent"},
     ),
+    "martllm": KnownProvider(
+        name="MartLLM",
+        base_urls={"openai": "https://api.martllm.com/v1"},
+        headers={"X-Title": "FM-Agent"},
+    ),
 }
 
 

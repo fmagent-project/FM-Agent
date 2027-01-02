@@ -16,7 +16,7 @@ uv run python src/configure_llm.py
 The wizard prompts for:
 
 - model backend (`opencode`, `auto`, `codex-cli`, `claude-cli`, or `dsh`)
-- provider id (`openrouter` and `trustedrouter` fill in their own name and base URL)
+- provider id (`openrouter`, `trustedrouter` and `martllm` fill in their own name and base URL)
 - provider display name
 - API protocol (`openai`-compatible or `anthropic`-compatible)
 - API base URL
@@ -164,7 +164,7 @@ uv run python src/configure_llm.py models --provider trustedrouter
 
 No API key is sent, so a provider whose list needs one reports that instead.
 Models that say they do not support tools are left out, because FM-Agent runs
-the model as an agent. OpenRouter and TrustedRouter publish both.
+the model as an agent. OpenRouter, TrustedRouter and MartLLM publish both.
 
 ## The OpenCode provider (generated automatically)
 
@@ -255,6 +255,30 @@ uv run python src/configure_llm.py set \
 ```
 
 FM-Agent's requests to TrustedRouter carry an `X-Title: FM-Agent` header.
+
+### Example: MartLLM
+
+[MartLLM](https://martllm.com/docs?ref=agent:fm-agent) serves the
+OpenAI-compatible API (`/v1/chat/completions`) for open-weight and other chat
+models, so use it with the `openai` protocol and the OpenCode path. It does not
+serve Claude models, so the direct reasoner's native `/v1/messages` path for
+`anthropic/` models does not apply. Create a key at
+<https://martllm.com/signup?ref=agent:fm-agent&next=/dashboard/keys>, then enter
+`martllm` as the provider id in the wizard, which fills in the rest. If
+`LLM_API_KEY` in `.env` already holds the MartLLM key, run:
+
+```bash
+uv run python src/configure_llm.py set \
+  --name "deepseek/deepseek-v4-flash" \
+  --provider martllm \
+  --base-url "https://api.martllm.com/v1" \
+  --api-style openai
+```
+
+`uv run python src/configure_llm.py models --provider martllm` lists the models
+it serves that take tools. FM-Agent's requests to MartLLM carry an
+`X-Title: FM-Agent` header, which MartLLM shows as the app name in the request
+log.
 
 ## Third-party LLM services and cache routing
 
