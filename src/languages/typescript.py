@@ -1,6 +1,10 @@
 import re
 
 from src.languages.codegraph import CodeGraphExtractor
+from src.languages.jsts_jelly import (
+    call_edges as jelly_call_edges,
+    merge_call_edges as merge_jelly_edges,
+)
 
 
 _LINE_PREFIX = re.compile(r"^Line \d+: ?")
@@ -175,9 +179,15 @@ def batch_extract(proj_dir: str) -> dict:
 
 
 def call_edges(proj_dir: str) -> dict:
-    """Return {(caller_stem, caller_module): {callee_stems}} for TypeScript."""
+    """Return TypeScript call edges, preferring Jelly and falling back to codegraph."""
     cg = CodeGraphExtractor.from_proj_dir(proj_dir)
-    return cg.get_call_edges("typescript") if cg else None
+    if cg is None:
+        return None
+    codegraph_edges = cg.get_call_edges("typescript")
+    return merge_jelly_edges(
+        codegraph_edges,
+        jelly_call_edges(proj_dir, "typescript", cg),
+    )
 
 
 def function_spans(proj_dir: str, filepath: str):

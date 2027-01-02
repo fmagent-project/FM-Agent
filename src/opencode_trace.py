@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass
 
 from config import OPENCODE_TIMEOUT_SECONDS, settings
+from .llm_providers import provider_headers
 from .cli_backend import command_argv, command_backend, command_display, command_env, command_stdin
 from .trace_writer import (
     new_event_id,
@@ -98,16 +99,20 @@ def _opencode_provider_config():
         if llm.api_style == "anthropic"
         else "@ai-sdk/openai-compatible"
     )
+    options = {
+        "baseURL": llm.base_url,
+        # Resolved by OpenCode from the child env (set below), so the
+        # key is never written to a config file on disk.
+        "apiKey": "{env:LLM_API_KEY}",
+    }
+    headers = provider_headers(llm.base_url)
+    if headers:
+        options["headers"] = headers
     return {
         "provider": {
             llm.provider: {
                 "npm": adapter,
-                "options": {
-                    "baseURL": llm.base_url,
-                    # Resolved by OpenCode from the child env (set below), so the
-                    # key is never written to a config file on disk.
-                    "apiKey": "{env:LLM_API_KEY}",
-                },
+                "options": options,
                 "models": {llm.name: {}},
             }
         }

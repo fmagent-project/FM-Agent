@@ -16,11 +16,11 @@ uv run python src/configure_llm.py
 The wizard prompts for:
 
 - model backend (`opencode`, `auto`, `codex-cli`, `claude-cli`, or `dsh`)
-- provider id
+- provider id (`openrouter` and `trustedrouter` fill in their own name and base URL)
 - provider display name
 - API protocol (`openai`-compatible or `anthropic`-compatible)
 - API base URL
-- model id
+- model id (`?` lists the provider's models and `sonnet?` searches them; pick by number or type any id)
 - API key
 - whether to validate the generated configuration
 
@@ -150,6 +150,22 @@ In this mode `LLM_API_KEY`, `LLM_API_BASE_URL`, and
 The startup environment check also skips OpenCode-only API key and plugin checks
 for these local CLI backends.
 
+## List a provider's models
+
+The `models` command prints the model ids the configured provider serves now,
+read from `/models` at its base URL. Give it text to search for, or a known
+provider to list another one than the configured one:
+
+```bash
+uv run python src/configure_llm.py models
+uv run python src/configure_llm.py models sonnet
+uv run python src/configure_llm.py models --provider trustedrouter
+```
+
+No API key is sent, so a provider whose list needs one reports that instead.
+Models that say they do not support tools are left out, because FM-Agent runs
+the model as an agent. OpenRouter and TrustedRouter publish both.
+
 ## The OpenCode provider (generated automatically)
 
 For the `opencode` backend, FM-Agent builds the OpenCode provider block from
@@ -221,12 +237,33 @@ Model ids use the `vendor/model` form, for example `openai/gpt-4o-mini`. For
 EU data residency use `https://router.eu.requesty.ai/v1` as the base URL. See
 <https://docs.requesty.ai> for the model list.
 
+### Example: TrustedRouter
+
+[TrustedRouter](https://trustedrouter.com/docs?utm_source=fm-agent) also serves
+both the OpenAI-compatible API and `/v1/messages`, so the OpenCode path and the
+direct reasoner both work against it. Create a key at
+<https://trustedrouter.com/console/api-keys?utm_source=fm-agent>, then enter
+`trustedrouter` as the provider id in the wizard, which fills in the rest. If
+`LLM_API_KEY` in `.env` already holds the TrustedRouter key, run:
+
+```bash
+uv run python src/configure_llm.py set \
+  --name "anthropic/claude-sonnet-4.6" \
+  --provider trustedrouter \
+  --base-url "https://api.trustedrouter.com/v1" \
+  --api-style openai
+```
+
+FM-Agent's requests to TrustedRouter carry an `X-Title: FM-Agent` header.
+
 ### Example: Infron
 
 [Infron](https://infron.ai/docs/frameworks-and-integrations/openai-sdk) expects
-a vendor-qualified model ID. Enter `openai/gpt-4o-mini` in the wizard's model
-field and `infron` as the provider ID. FM-Agent adds the provider prefix when it
-calls OpenCode (`infron/openai/gpt-4o-mini`). The direct reasoner sends only
+a vendor-qualified model ID. In the wizard, enter `infron` as the provider ID,
+select OpenAI-compatible, and replace the default API base URL with
+`https://llm.onerouter.pro/v1` before entering your key. Enter
+`openai/gpt-4o-mini` as the model ID. FM-Agent adds the provider prefix when
+calling OpenCode (`infron/openai/gpt-4o-mini`). The direct reasoner sends only
 `openai/gpt-4o-mini` to the gateway.
 
 If `LLM_API_KEY` already holds your Infron key, you can apply the same settings

@@ -29,6 +29,11 @@ except ModuleNotFoundError:  # pragma: no cover - exercised only on Python < 3.1
             "configure_llm.py requires tomllib (Python 3.11+) or tomli installed."
         ) from exc
 
+try:
+    from .llm_providers import KNOWN_PROVIDERS, list_models
+except ImportError:  # run as a script, with src/ itself on sys.path
+    from llm_providers import KNOWN_PROVIDERS, list_models
+
 
 SCHEMA_URL = "https://opencode.ai/config.json"
 ENV_SECRET_KEY = "LLM_API_KEY"
@@ -873,9 +878,43 @@ def _prompt_backend() -> str:
         raise ConfigWizardError("Backend selection must be 1, 2, 3, 4, or 5.") from exc
 
 
+def _fetch_models(base_url: str) -> list[str]:
+    try:
+        return list_models(base_url)
+    except RuntimeError as exc:
+        raise ConfigWizardError(f"Could not list the models of {base_url}: {exc}.") from exc
+
+
+def _matching_models(models: list[str], text: str) -> list[str]:
+    return [model for model in models if text.lower() in model.lower()]
+
+
+def _prompt_model_id(base_url: str) -> str:
+    """Ask for a model ID, listing the provider's models on ``?`` or ``text?``."""
+    models: list[str] | None = None
+    shown: list[str] = []
+    while True:
+        answer = _prompt("Model ID (? lists all, sonnet? searches)")
+        if answer.isdigit() and 1 <= int(answer) <= len(shown):
+            return shown[int(answer) - 1]
+        if not answer.endswith("?"):
+            return answer
+        try:
+            models = models or _fetch_models(base_url)
+        except ConfigWizardError as exc:
+            print(f"{exc} You can still type a model ID.")
+            continue
+        shown = _matching_models(models, answer[:-1].strip())
+        for number, model in enumerate(shown, start=1):
+            print(f"{number:>5}. {model}")
+        print(f"{len(shown)} of {len(models)} models. Enter a number or a model ID.")
+
+
 def prompt_for_config() -> tuple[LLMConfigInput, bool]:
+    print(f"Known providers: {', '.join(KNOWN_PROVIDERS)}. Any other ID works with its own base URL.")
     provider_id = _prompt("Provider ID", "openrouter")
-    provider_name = _prompt("Provider name", provider_id.title())
+    known = KNOWN_PROVIDERS.get(provider_id)
+    provider_name = _prompt("Provider name", known.name if known else provider_id.title())
     print()
     print("API protocol:")
     print("  1. OpenAI-compatible")
@@ -894,8 +933,10 @@ def prompt_for_config() -> tuple[LLMConfigInput, bool]:
         if api_style == "openai"
         else "https://api.anthropic.com/v1"
     )
+    if known:
+        default_base = known.base_urls.get(api_style, default_base)
     base_url = _prompt("API base URL", default_base)
-    model_id = _prompt("Model ID")
+    model_id = _prompt_model_id(base_url)
     api_key = getpass("API key: ").strip()
     validate = _prompt_yes_no("Validate generated configuration?", default=True)
     config = LLMConfigInput(
@@ -1133,6 +1174,32 @@ def run_llm_settings_update(
     return 0
 
 
+def configured_base_url(paths: WizardPaths) -> str:
+    """Resolve the base URL in effect: environment, then .env, then the TOML file."""
+    env_key = "LLM_API_BASE_URL"
+    override = os.environ.get(env_key) or dotenv_values(paths.env_path).get(env_key)
+    if override:
+        return override
+    try:
+        settings = tomllib.loads(_read_text_if_exists(paths.toml_path))
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigWizardError("Existing fm-agent.toml is invalid TOML.") from exc
+    return settings.get("llm", {}).get("base_url") or KNOWN_PROVIDERS["openrouter"].base_urls["openai"]
+
+
+def run_model_list(project_root: Path, search: str, provider_id: str | None) -> int:
+    if provider_id:
+        base_url = KNOWN_PROVIDERS[provider_id].base_urls["openai"]
+    else:
+        base_url = configured_base_url(default_paths(project_root))
+        validate_base_url(base_url)
+    matches = _matching_models(_fetch_models(base_url), search)
+    if not matches:
+        raise ConfigWizardError(f"No model of {base_url} matches {search!r}.")
+    print("\n".join(matches))
+    return 0
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Configure FM-Agent's LLM provider or update individual LLM settings."
@@ -1166,6 +1233,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="write without asking for confirmation",
     )
+    models_parser = subcommands.add_parser(
+        "models",
+        help="list the model IDs the configured provider serves now",
+    )
+    models_parser.add_argument("search", nargs="?", default="", help="only IDs containing this text")
+    models_parser.add_argument(
+        "--provider",
+        choices=tuple(KNOWN_PROVIDERS),
+        help="list a known provider instead of the configured one",
+    )
     args = parser.parse_args(argv)
     if args.command == "set":
         updates = {
@@ -1189,6 +1266,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.updates,
                 assume_yes=args.yes,
             )
+        if args.command == "models":
+            return run_model_list(project_root, args.search, args.provider)
         return run_wizard(project_root)
     except KeyboardInterrupt:
         print("\nAborted.")
